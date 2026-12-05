@@ -4480,7 +4480,7 @@
             <p id="spiralExplanation">One turn spans four years.<br>Each ring is a 10× price increase.</p>
         </header>
         <ul class="spiral-legend" aria-label="Chart legend">
-            <li><i class="spiral-swatch price"></i>BTC price</li>
+            <li><i class="spiral-swatch price"></i>BTC price (USD)</li>
             <li title="Days that set a new record in the daily USD price series"><i class="spiral-swatch high"></i>All-time highs</li>
             <li title="The bottom of the deepest percentage drop in each four-year turn. The current turn shows its low so far."><i class="spiral-swatch low"></i>Cycle lows</li>
             <li><i class="spiral-swatch halving"></i>Halvings</li>
@@ -4492,7 +4492,7 @@
         </div>
         <footer class="spiral-source">
             <span id="spiralFreshness" hidden></span>
-            <span>Data: Blockchain.com</span>
+            <span>Dashboard and Blockchain.com</span>
             <span>Spiral: @therationalroot</span>
         </footer>
     </div>
@@ -4986,9 +4986,11 @@
     let mobileSelectedCurrency = 'USD';
     let mobileChartAutoscanEnabled = true;
     let mobileChartAutoscanDetails = false;
+    const DASHBOARD_PRICE_EVENT = 'dashboardpriceupdate';
     const mobileLatestPrices = {
         USD: null,
-        EUR: null
+        EUR: null,
+        asOf: null
     };
     const MOBILE_RANGE_DAY_COUNTS = {
         day: 1,
@@ -7184,6 +7186,7 @@
     }
 
     function renderMobileCharts(chartData) {
+        document.dispatchEvent(new CustomEvent(DASHBOARD_PRICE_EVENT, { detail: chartData.usd }));
         syncMobileRangeButtons();
 
         const selectedCurrency = isValidMobileCurrency(mobileSelectedCurrency) ? mobileSelectedCurrency : 'USD';
@@ -7403,7 +7406,9 @@
 
             mobileLatestPrices.USD = btcUSD;
             mobileLatestPrices.EUR = btcEUR;
+            mobileLatestPrices.asOf = Date.now();
             updateMobilePriceDisplay();
+            document.dispatchEvent(new Event(DASHBOARD_PRICE_EVENT));
 
             const eurUsdRate = Number(btcUSD) / Number(btcEUR);
             if (Number.isFinite(eurUsdRate)) {

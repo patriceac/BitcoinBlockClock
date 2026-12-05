@@ -27,6 +27,21 @@ test('merges dated observations in order, preserving gaps, rejecting bad and fut
     assert.equal(seed.prices[3], 63800);
 });
 
+test('plots the dashboard daily USD prices and uses its live quote only for the quoted UTC day', () => {
+    const now = Date.UTC(2026, 11, 5, 23, 59);
+    const seed = { start: '2026-12-02', prices: [50000, null, 52926.48, 45185.08] };
+    const archive = { '2026-12-03': 54000 };
+    const daily = [{ x: '2026-12-03', y: null }, { x: '2026-12-04', y: 52885.58 }, { x: '2026-12-05', y: 45000 }];
+    const quote = { asOf: now, USD: 42332.02, EUR: 39094.97 };
+    const points = buildPoints(seed, archive, now, daily, quote);
+    assert.deepEqual(points.map(p => p.price), [50000, 54000, 52885.58, 42332.02]);
+    const latest = points.at(-1);
+    assert.ok(Math.abs(Math.hypot(latest.x, latest.y) - priceRadius(quote.USD)) < 1e-10);
+    assert.ok(latest.lowSoFar);
+    assert.equal(buildPoints(seed, archive, now, daily).at(-1).price, 45000);
+    assert.equal(buildPoints(seed, archive, now + 60000, daily, quote).at(-1).price, 45000);
+});
+
 test('marks the deepest drop in each turn and moves the current marker when a deeper low arrives', () => {
     const seed = { start: '2021-01-01', prices: [100, 25, 1000, 100, 650, 200] };
     const updates = { '2025-01-01': 800, '2025-01-02': 80, '2025-01-03': 40 };

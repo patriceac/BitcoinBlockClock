@@ -14,16 +14,18 @@ const BitcoinSpiral = (() => {
         return price < 1 ? 0.16 * price : 0.16 + Math.log10(price);
     }
 
-    function buildPoints(seed, updates, now = Date.now()) {
+    function buildPoints(seed, updates, now = Date.now(), dailyUsd = [], quote = null) {
         const start = Date.parse(seed.start) / DAY;
         const today = Math.floor(now / DAY);
         const prices = seed.prices.slice();
-        for (const [date, price] of Object.entries(updates)) {
-            const day = Date.parse(date) / DAY;
+        function setPrice(day, price) {
             if (Number.isInteger(day) && day >= start && day <= today && Number.isFinite(price) && price > 0) {
                 prices[day - start] = price;
             }
         }
+        for (const [date, price] of Object.entries(updates)) setPrice(Date.parse(date) / DAY, price);
+        for (const { x, y } of dailyUsd) setPrice(Date.parse(x) / DAY, Number(y));
+        if (quote && Math.floor(quote.asOf / DAY) === today) setPrice(today, quote.USD);
 
         const points = [];
         let record = 0, turnPeak = 0, deepestDrop = 0, turnLow = null, previousTurn;
@@ -171,9 +173,9 @@ const BitcoinSpiral = (() => {
         const svg = document.getElementById('spiralChart');
         const cacheKey = 'bitcoinSpiralDailyUsdV1';
         const formatDate = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', dateStyle: 'medium' });
-        const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
-        const cents = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 5 });
-        let updates, points = [], selected = -1, layout, refreshTimer, fetching = false, retryAfter = 0;
+        const cents = new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD', currencyDisplay: 'narrowSymbol', maximumFractionDigits: 5 });
+        const status = document.getElementById('spiralFreshness');
+        let updates, dailyUsd = null, points = [], selected = -1, layout, refreshTimer, fetching = false, retryAfter = 0;
         const inspection = createInspection(() => showPoint(points.length - 1), CHART_INSPECTION_DELAY_MS);
 
         function showPoint(index) {
@@ -183,7 +185,7 @@ const BitcoinSpiral = (() => {
             layout.halo.setAttribute('cx', layout.cx + layout.scale * point.x);
             layout.halo.setAttribute('cy', layout.cy + layout.scale * point.y);
             document.getElementById('spiralDate').textContent = formatDate.format(point.day * DAY);
-            document.getElementById('spiralPrice').textContent = (point.price < 1 ? cents : usd).format(point.price);
+            document.getElementById('spiralPrice').textContent = point.price < 1 ? cents.format(point.price) : formatCurrencyValue(point.price, 'USD');
             const events = [];
             if (point.halving) events.push('Halving', 'Block ' + point.halving.toLocaleString('en-US'));
             if (point.low) events.push(point.lowSoFar ? 'Cycle low so far' : 'Cycle low');
@@ -199,19 +201,26 @@ const BitcoinSpiral = (() => {
         }
 
         function rebuild() {
-            points = buildPoints(bitcoinSpiralHistory, updates);
+            const now = Date.now();
+            points = buildPoints(bitcoinSpiralHistory, updates, now, dailyUsd ?? [], mobileLatestPrices);
+            const last = points.at(-1)?.day;
+            status.hidden = last == null || last >= Math.floor(now / DAY);
+            status.textContent = status.hidden ? '' : 'Prices through ' + formatDate.format(last * DAY);
             const index = inspection.day === null ? -1 : points.findIndex(point => point.day === inspection.day);
             selected = index < 0 ? points.length - 1 : index;
             draw();
         }
 
+        function updateFromDashboard(daily) {
+            if (daily) dailyUsd = daily;
+            if (dialog.open) rebuild();
+        }
+
         async function refresh() {
             if (!dialog.open || document.hidden || !points.length || fetching) return;
-            const latest = points[points.length - 1].day;
+            // A live quote for today can arrive while the daily archive still has days to fill.
+            const latest = buildPoints(bitcoinSpiralHistory, updates).at(-1).day;
             const missing = Math.floor(Date.now() / DAY) - latest;
-            const status = document.getElementById('spiralFreshness');
-            status.hidden = missing <= 0;
-            status.textContent = missing > 0 ? 'Prices through ' + formatDate.format(latest * DAY) : '';
             if (missing <= 0 || Date.now() < retryAfter) return;
             fetching = true;
             retryAfter = Date.now() + 15 * 60000;
@@ -225,9 +234,6 @@ const BitcoinSpiral = (() => {
                 updates = { ...updates, ...getLocalStorageData(cacheKey), ...mapBlockchainChartValues(valid) };
                 setLocalStorageData(cacheKey, updates);
                 rebuild();
-                const last = points[points.length - 1].day;
-                status.hidden = last >= today;
-                status.textContent = status.hidden ? '' : 'Prices through ' + formatDate.format(last * DAY);
             } catch (error) {
                 console.warn('Bitcoin Spiral is showing its saved history.', error);
             } finally {
@@ -263,6 +269,11 @@ const BitcoinSpiral = (() => {
             inspection.select(null);
             dialog.showModal();
             rebuild();
+            if (dailyUsd === null) {
+                getDataForChart('USD').then(daily => {
+                    if (dailyUsd === null) updateFromDashboard(daily);
+                }).catch(error => console.warn('Could not read the dashboard price history.', error));
+            }
             refresh();
             clearInterval(refreshTimer);
             refreshTimer = setInterval(refresh, 15 * 60000);
@@ -280,6 +291,7 @@ const BitcoinSpiral = (() => {
         });
         dialog.addEventListener('keydown', event => event.stopPropagation());
         dialog.addEventListener('keyup', event => event.stopPropagation());
+        document.addEventListener(DASHBOARD_PRICE_EVENT, event => updateFromDashboard(event.detail));
         document.addEventListener('visibilitychange', refresh);
         window.addEventListener('online', () => { retryAfter = 0; refresh(); });
         new ResizeObserver(draw).observe(svg);
