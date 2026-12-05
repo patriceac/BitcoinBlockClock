@@ -37,28 +37,35 @@ test('marks the deepest drop in each turn and moves the current marker when a de
     assert.deepEqual(lows(Date.UTC(2025, 0, 3)), [[100, false], [40, true]]);
 });
 
-test('inspection expires five seconds after the last input or release, and closing cancels it', t => {
+test('inspection expires one second after the last input or lift, resets on mouse exit, and cancels on close', t => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     let releases = 0;
-    const inspection = createInspection(() => releases++);
+    const inspection = createInspection(() => releases++, 1000);
     inspection.select(10);
-    t.mock.timers.tick(4000);
+    t.mock.timers.tick(500);
     inspection.select(11);
-    t.mock.timers.tick(4999);
+    t.mock.timers.tick(999);
     assert.equal(inspection.day, 11);
     t.mock.timers.tick(1);
     assert.equal(inspection.day, null);
     assert.equal(releases, 1);
 
     inspection.select(12, true);
-    t.mock.timers.tick(6000);
+    t.mock.timers.tick(2000);
     assert.equal(inspection.day, 12);
     inspection.select(inspection.day);
-    t.mock.timers.tick(5000);
+    t.mock.timers.tick(999);
+    assert.equal(inspection.day, 12);
+    t.mock.timers.tick(1);
     assert.equal(releases, 2);
 
     inspection.select(13);
+    inspection.release();
+    assert.equal(inspection.day, null);
+    assert.equal(releases, 3);
+
+    inspection.select(14);
     inspection.select(null);
-    t.mock.timers.tick(5000);
-    assert.equal(releases, 2);
+    t.mock.timers.tick(1000);
+    assert.equal(releases, 3);
 });

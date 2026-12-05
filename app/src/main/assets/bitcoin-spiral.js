@@ -141,19 +141,21 @@ const BitcoinSpiral = (() => {
         return { cx, cy, scale, eventSize, halo: svg.lastElementChild };
     }
 
-    function createInspection(onRelease) {
+    function createInspection(onRelease, delayMs) {
         let day = null, timer;
+        function release() {
+            if (day === null) return;
+            clearTimeout(timer);
+            day = null;
+            onRelease();
+        }
         return {
             get day() { return day; },
+            release,
             select(selectedDay, held = false) {
                 clearTimeout(timer);
                 day = selectedDay;
-                if (day !== null && !held) {
-                    timer = setTimeout(() => {
-                        day = null;
-                        onRelease();
-                    }, 5000);
-                }
+                if (day !== null && !held) timer = setTimeout(release, delayMs);
             }
         };
     }
@@ -166,7 +168,7 @@ const BitcoinSpiral = (() => {
         const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
         const cents = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 5 });
         let updates, points = [], selected = -1, layout, refreshTimer, fetching = false, retryAfter = 0;
-        const inspection = createInspection(() => showPoint(points.length - 1));
+        const inspection = createInspection(() => showPoint(points.length - 1), CHART_INSPECTION_DELAY_MS);
 
         function showPoint(index) {
             const point = points[index];
@@ -276,6 +278,9 @@ const BitcoinSpiral = (() => {
         window.addEventListener('online', () => { retryAfter = 0; refresh(); });
         new ResizeObserver(draw).observe(svg);
         svg.addEventListener('pointermove', inspect);
+        svg.addEventListener('pointerleave', event => {
+            if (event.pointerType === 'mouse') inspection.release();
+        });
         svg.addEventListener('pointerdown', event => {
             if (!event.isPrimary || event.button !== 0) return;
             svg.setPointerCapture(event.pointerId);

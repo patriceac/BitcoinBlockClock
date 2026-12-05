@@ -7963,6 +7963,7 @@
     }
 
     const CHART_SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
+    const CHART_INSPECTION_DELAY_MS = 1000;
 
     function createChartSvgElement(tagName) {
         return document.createElementNS(CHART_SVG_NAMESPACE, tagName);
@@ -9218,7 +9219,7 @@
 
         const scheduleTouchHide = () => {
             clearTouchHideTimeout();
-            touchHideTimeout = setTimeout(hideHover, 1000);
+            touchHideTimeout = setTimeout(hideHover, CHART_INSPECTION_DELAY_MS);
         };
 
         const getEventClientX = event => {
