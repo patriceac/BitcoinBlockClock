@@ -15,6 +15,7 @@ import android.view.WindowInsetsController
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.widget.Toast
+import androidx.activity.addCallback
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
@@ -139,6 +140,17 @@ class MainActivity : AppCompatActivity() {
         myWebView.addJavascriptInterface(WebAppInterface(this), "Android")
         configureClockWebView(myWebView, isAutomotive)
         if (!isAutomotive) {
+            onBackPressedDispatcher.addCallback(this) {
+                myWebView.evaluateJavascript(
+                    "(() => { const dialog = document.querySelector('dialog[open]'); if (dialog) dialog.close(); return !!dialog; })()"
+                ) { dismissed ->
+                    if (dismissed != "true") {
+                        isEnabled = false
+                        onBackPressedDispatcher.onBackPressed()
+                        isEnabled = true
+                    }
+                }
+            }
             PriceAlertService.createChannels(this)
             if (PriceAlertStore.enabled(this) && !getPreferences(MODE_PRIVATE).getBoolean("notificationAsked", false)) setPriceAlertsEnabled(true)
             lifecycleScope.launch {

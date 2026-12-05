@@ -71,6 +71,8 @@ The Windows package has an explicit isolated-QA entry point: `--verify-price-ale
 
 ## Dashboard
 
+Select **Spiral** beside **BTC price today** to explore daily USD prices back to August 2010. One clockwise turn covers four calendar years, and each price ring is ten times the previous one. Hover, tap or use the arrow keys to inspect a day. Green marks new daily price records, gray marks halvings, and red marks the deepest percentage drawdown in each completed turn. The app includes the historical series for offline viewing and refreshes it from [Blockchain.com](https://www.blockchain.com/explorer/charts/market-price).
+
 Auto TA shows the nearest repeatedly tested support and resistance zones, their prices and distance, and at most one current trend or channel. A persistent market reading identifies the candle timeframe, trend, touch counts, last tests and data freshness. Confirmed breaks, held retests and failed breaks appear at their confirmation candles. **More structures** adds historical and tentative formations. Analysis uses complete exchange candles; touch counts describe evidence, not a probability of success.
 
 - Live BTC price with recent market context.

@@ -4057,6 +4057,7 @@
             }
         }
     </style>
+    <link rel="stylesheet" href="bitcoin-spiral.css">
 </head>
 <body>
 <main class="wear-app" aria-label="Bitcoin Block Clock Wear view">
@@ -4222,6 +4223,7 @@
                 <p class="mobile-eyebrow">Bitcoin price tracker</p>
                 <h1 id="mobilePriceTitle" class="mobile-title">BTC price today</h1>
             </div>
+            <button type="button" class="spiral-open" id="openSpiral" aria-haspopup="dialog" aria-controls="spiralDialog">Spiral</button>
         </div>
         <article class="mobile-price-card">
             <div class="mobile-price-row">
@@ -4470,6 +4472,34 @@
         </div>
     </section>
 </main>
+<dialog id="spiralDialog" aria-labelledby="spiralTitle" aria-describedby="spiralExplanation">
+    <button type="button" id="closeSpiral" class="spiral-close" aria-label="Close Bitcoin Spiral" autofocus>×</button>
+    <div class="spiral-info">
+        <header class="spiral-heading">
+            <h2 id="spiralTitle">Bitcoin Spiral</h2>
+            <p id="spiralExplanation">One turn spans four years.<br>Each ring is a 10× price increase.</p>
+        </header>
+        <ul class="spiral-legend" aria-label="Chart legend">
+            <li><i class="spiral-swatch price"></i>BTC price</li>
+            <li title="Days that set a new record in the daily USD price series"><i class="spiral-swatch high"></i>All-time highs</li>
+            <li title="The bottom of the deepest percentage drop in each completed four-year turn"><i class="spiral-swatch low"></i>Cycle lows</li>
+            <li><i class="spiral-swatch halving"></i>Halvings</li>
+        </ul>
+        <div class="spiral-reading" aria-live="polite" aria-atomic="true">
+            <strong id="spiralDate"></strong>
+            <strong id="spiralPrice"></strong>
+            <span id="spiralEvent"></span>
+        </div>
+        <footer class="spiral-source">
+            <span id="spiralFreshness" hidden></span>
+            <span>Data: Blockchain.com</span>
+            <span>Spiral: @therationalroot</span>
+        </footer>
+    </div>
+    <svg id="spiralChart" tabindex="0" role="img" aria-label="Daily Bitcoin prices in USD. Hover, tap or use the left and right arrow keys to inspect a day. Home and End select the first and latest price."></svg>
+</dialog>
+<script src="spiral-history.js" defer></script>
+<script src="bitcoin-spiral.js" defer></script>
 <script src="history-feed.js"></script>
 <script src="autoscan.js"></script>
 <script>

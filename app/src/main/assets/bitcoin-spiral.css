@@ -1,0 +1,185 @@
+.spiral-open, .spiral-close {
+    font: inherit;
+    cursor: pointer;
+    border: 1px solid #475b67;
+    background: #101b22;
+    color: #edf2f6;
+}
+
+.spiral-open {
+    margin-left: auto;
+    align-self: center;
+    padding: 7px 14px;
+    border-radius: 999px;
+    border-color: #785627;
+    color: #ffb13e;
+    font-size: 14px;
+    font-weight: 650;
+}
+
+.spiral-open:hover, .spiral-close:hover { background: #233039; }
+
+#spiralDialog {
+    --spiral-price: #ffa328;
+    --spiral-high: #86dc48;
+    --spiral-low: #f36661;
+    --spiral-halving: #b7c5d1;
+    width: min(87.5vw, 1640px);
+    height: 87vh;
+    height: 87dvh;
+    max-width: none;
+    max-height: none;
+    inset-block-end: 2vh;
+    margin: auto;
+    padding: clamp(20px, 2.2vw, 38px);
+    border: 1px solid #557080;
+    border-radius: 16px;
+    color: #f2f5f8;
+    background: linear-gradient(112deg, #0a131a, #080f15 48%, #091219);
+    box-shadow: 0 20px 70px #0009;
+    overflow: auto;
+    overscroll-behavior: contain;
+}
+
+#spiralDialog[open] {
+    display: grid;
+    grid-template-columns: minmax(205px, 25%) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    gap: clamp(6px, 1vw, 20px);
+}
+
+#spiralDialog::backdrop { background: rgb(0 5 9 / 76%); }
+body:has(#spiralDialog[open]) { overflow: hidden; }
+
+.spiral-close {
+    position: absolute;
+    z-index: 1;
+    top: 14px;
+    right: 16px;
+    width: 42px;
+    height: 42px;
+    padding: 0;
+    border-radius: 9px;
+    font-size: 28px;
+    font-weight: 350;
+    line-height: 1;
+}
+
+.spiral-info {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    padding: clamp(8px, 2vh, 26px) 12px 12px 0;
+    border-right: 1px solid #293943;
+}
+
+.spiral-heading h2 {
+    margin: 0;
+    font-size: clamp(27px, 3.15vw, 50px);
+    line-height: 1.1;
+    letter-spacing: -.025em;
+}
+
+.spiral-heading p, .spiral-legend, .spiral-reading, .spiral-source {
+    color: #ced9e2;
+    font-size: clamp(14px, 1.35vw, 22px);
+    line-height: 1.35;
+}
+
+.spiral-heading p { margin: clamp(12px, 2.4vh, 25px) 0 0; }
+.spiral-legend {
+    list-style: none;
+    margin: clamp(18px, 4vh, 48px) 0;
+    padding: 0;
+    display: grid;
+    gap: clamp(8px, 1.5vh, 18px);
+}
+
+.spiral-legend li { display: flex; align-items: center; gap: .75em; }
+.spiral-swatch {
+    flex: none;
+    display: inline-block;
+    width: .82em;
+    height: .82em;
+    margin-inline: .85em;
+    border-radius: 50%;
+}
+.spiral-swatch.price { width: 2.52em; height: .42em; margin: 0; background: var(--spiral-price); border-radius: 99px; }
+.spiral-swatch.high, .spiral-dot-high { background: var(--spiral-high); fill: var(--spiral-high); }
+.spiral-swatch.low, .spiral-dot-low { background: var(--spiral-low); fill: var(--spiral-low); }
+.spiral-swatch.halving, .spiral-dot-halving { background: var(--spiral-halving); fill: var(--spiral-halving); }
+
+.spiral-reading {
+    display: grid;
+    gap: 2px;
+    justify-items: start;
+    align-content: center;
+    align-self: flex-start;
+    padding: clamp(12px, 2vh, 24px) 0;
+    border-block: 1px solid #354550;
+    font-variant-numeric: tabular-nums;
+}
+#spiralDate { color: #f1f5f7; }
+#spiralPrice { color: var(--spiral-price); font-size: 1.65em; line-height: 1.18; }
+.spiral-source { display: grid; margin-top: auto; padding-top: 12px; font-size: clamp(12px, 1.15vw, 18px); }
+#spiralFreshness:not([hidden]) { margin-bottom: 5px; }
+
+#spiralChart {
+    display: block;
+    width: 100%;
+    height: 100%;
+    min-width: 0;
+    min-height: 0;
+    overflow: visible;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    cursor: crosshair;
+}
+#spiralChart:focus-visible, .spiral-open:focus-visible, .spiral-close:focus-visible {
+    outline: 2px solid #9cc9ff;
+    outline-offset: 2px;
+}
+.spiral-grid { fill: none; stroke: #70899f; stroke-width: 1; opacity: .9; }
+.spiral-sector { fill: #f6a21f; opacity: .052; }
+.spiral-trace { fill: none; stroke: var(--spiral-price); stroke-linecap: round; stroke-linejoin: round; }
+.spiral-axis { fill: #d3dee7; stroke: #0a1219; stroke-width: 3px; paint-order: stroke; }
+.spiral-selection { fill: none; stroke: #f6f9fc; stroke-width: 1.6; }
+
+@media (min-width: 1080px) {
+    #spiralChart { width: calc(100% + 3.5vw); margin-left: -3.5vw; }
+}
+
+@media (max-width: 720px) and (orientation: portrait), (max-width: 540px) {
+    #spiralDialog[open] {
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        height: 100dvh;
+        padding: max(18px, env(safe-area-inset-top)) 14px max(16px, env(safe-area-inset-bottom));
+        border: 0;
+        border-radius: 0;
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: auto auto minmax(min(88vw, 420px), 1fr) auto auto;
+        grid-template-areas: "heading" "legend" "chart" "reading" "source";
+        gap: clamp(9px, 1.7vh, 16px);
+    }
+    .spiral-info { display: contents; }
+    .spiral-heading { grid-area: heading; padding: 0 48px 0 4px; }
+    .spiral-heading h2 { font-size: 32px; }
+    .spiral-heading p { margin: 9px 0 0; font-size: 15px; }
+    .spiral-close { right: 12px; top: max(12px, env(safe-area-inset-top)); }
+    .spiral-legend { grid-area: legend; grid-template-columns: auto auto; justify-content: start; gap: 7px 18px; margin: 0 4px; font-size: 14px; }
+    #spiralChart { grid-area: chart; }
+    .spiral-reading { grid-area: reading; width: calc(100% - 8px); margin: 0 4px; padding: 10px 0; font-size: 16px; }
+    .spiral-source { grid-area: source; padding: 0 4px; font-size: 12px; }
+}
+
+@media (orientation: landscape) and (max-height: 540px) {
+    #spiralDialog { inset: 0; width: 100%; height: 100dvh; padding: 12px 16px; border: 0; border-radius: 0; }
+    .spiral-info { padding-top: 2px; }
+    .spiral-heading p, .spiral-legend { margin-block: 8px; }
+    .spiral-legend { gap: 4px; }
+    .spiral-reading { padding-block: 5px; }
+    .spiral-close { top: 5px; right: 6px; width: 34px; height: 34px; }
+}

@@ -1,0 +1,35 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { buildPoints, priceRadius, yearLabel } = require('../app/src/main/assets/bitcoin-spiral');
+
+test('calendar years turn clockwise from north, including leap years, with equal price decades', () => {
+    const seed = { start: '2021-01-01', prices: [10] };
+    const updates = { '2022-01-01': 10, '2023-01-01': 10, '2024-01-01': 10, '2024-07-02': 10, '2025-01-01': 10 };
+    const points = buildPoints(seed, updates, Date.UTC(2025, 0, 1));
+    const expected = [[0, -1], [1, 0], [0, 1], [-1, 0], [-Math.SQRT1_2, -Math.SQRT1_2], [0, -1]];
+    points.forEach(({ x, y }, i) => {
+        assert.ok(Math.abs(x / priceRadius(10) - expected[i][0]) < 1e-10);
+        assert.ok(Math.abs(y / priceRadius(10) - expected[i][1]) < 1e-10);
+    });
+    assert.equal(priceRadius(1000) - priceRadius(100), 1);
+    assert.ok(priceRadius(.01) > 0 && priceRadius(.01) < priceRadius(1));
+    assert.equal(yearLabel(3, 2026), '2012, ’16, ’20, ’24, ’28');
+});
+
+test('merges dated observations in order, preserving gaps, rejecting bad and future prices', () => {
+    const seed = { start: '2024-04-17', prices: [61000, null, 62000, 63800] };
+    const updates = { '2024-04-19': 0, '2024-04-20': 63823.55, '2024-04-21': 63000, '2024-04-22': 90000 };
+    const points = buildPoints(seed, updates, Date.UTC(2024, 3, 21));
+    assert.deepEqual(points.map(p => p.price), [61000, 62000, 63823.55, 63000]);
+    assert.equal(points[1].day - points[0].day, 2);
+    assert.equal(points[2].halving, 840000);
+    assert.deepEqual(points.map(p => p.high), [true, true, true, false]);
+    assert.equal(seed.prices[3], 63800);
+});
+
+test('cycle low is the deepest relative drop in a completed turn and the open turn has none', () => {
+    const seed = { start: '2021-01-01', prices: [100, 25, 1000, 100, 650, 200] };
+    const completed = buildPoints(seed, { '2025-01-01': 800, '2025-01-02': 80 }, Date.UTC(2025, 0, 2));
+    assert.deepEqual(completed.filter(p => p.low).map(p => p.day), [Date.UTC(2021, 0, 4) / 86400000]);
+    assert.ok(buildPoints(seed, {}, Date.UTC(2024, 0, 1)).every(p => !p.low));
+});
