@@ -141,6 +141,23 @@ const BitcoinSpiral = (() => {
         return { cx, cy, scale, eventSize, halo: svg.lastElementChild };
     }
 
+    function createInspection(onRelease) {
+        let day = null, timer;
+        return {
+            get day() { return day; },
+            select(selectedDay, held = false) {
+                clearTimeout(timer);
+                day = selectedDay;
+                if (day !== null && !held) {
+                    timer = setTimeout(() => {
+                        day = null;
+                        onRelease();
+                    }, 5000);
+                }
+            }
+        };
+    }
+
     function initialize() {
         const dialog = document.getElementById('spiralDialog');
         const svg = document.getElementById('spiralChart');
@@ -149,6 +166,7 @@ const BitcoinSpiral = (() => {
         const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
         const cents = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 5 });
         let updates, points = [], selected = -1, layout, refreshTimer, fetching = false, retryAfter = 0;
+        const inspection = createInspection(() => showPoint(points.length - 1));
 
         function showPoint(index) {
             const point = points[index];
@@ -173,12 +191,9 @@ const BitcoinSpiral = (() => {
         }
 
         function rebuild() {
-            const oldDay = points[selected]?.day;
             points = buildPoints(bitcoinSpiralHistory, updates);
-            selected = points.findIndex(point => point.day === oldDay);
-            if (selected < 0) {
-                selected = points.reduce((last, point, index) => point.halving ? index : last, points.length - 1);
-            }
+            const index = inspection.day === null ? -1 : points.findIndex(point => point.day === inspection.day);
+            selected = index < 0 ? points.length - 1 : index;
             draw();
         }
 
@@ -212,8 +227,14 @@ const BitcoinSpiral = (() => {
             }
         }
 
+        function inspectPoint(index, held = false) {
+            if (!points[index]) return;
+            inspection.select(points[index].day, held);
+            if (selected !== index) showPoint(index);
+        }
+
         function inspect(event) {
-            if (!layout || (event.type === 'pointermove' && event.pointerType === 'touch' && !event.buttons)) return;
+            if (!layout || !event.isPrimary || (event.type === 'pointermove' && event.pointerType === 'touch' && !event.buttons)) return;
             const bounds = svg.getBoundingClientRect();
             const x = (event.clientX - bounds.left - layout.cx) / layout.scale;
             const y = (event.clientY - bounds.top - layout.cy) / layout.scale;
@@ -226,14 +247,16 @@ const BitcoinSpiral = (() => {
                 if ((point.halving || point.low) && d < landmarkDistance) { landmarkDistance = d; landmark = index; }
             });
             const next = landmark >= 0 ? landmark : nearest;
-            if (next >= 0 && selected !== next) showPoint(next);
+            if (next >= 0) inspectPoint(next, svg.hasPointerCapture(event.pointerId));
         }
 
         document.getElementById('openSpiral').addEventListener('click', () => {
             updates = getLocalStorageData(cacheKey);
+            inspection.select(null);
             dialog.showModal();
             rebuild();
             refresh();
+            clearInterval(refreshTimer);
             refreshTimer = setInterval(refresh, 15 * 60000);
         });
         document.getElementById('closeSpiral').addEventListener('click', () => dialog.close());
@@ -242,7 +265,11 @@ const BitcoinSpiral = (() => {
             const box = dialog.getBoundingClientRect();
             if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) dialog.close();
         });
-        dialog.addEventListener('close', () => clearInterval(refreshTimer));
+        dialog.addEventListener('close', () => {
+            if (dialog.open) return;
+            clearInterval(refreshTimer);
+            inspection.select(null);
+        });
         dialog.addEventListener('keydown', event => event.stopPropagation());
         dialog.addEventListener('keyup', event => event.stopPropagation());
         document.addEventListener('visibilitychange', refresh);
@@ -250,18 +277,22 @@ const BitcoinSpiral = (() => {
         new ResizeObserver(draw).observe(svg);
         svg.addEventListener('pointermove', inspect);
         svg.addEventListener('pointerdown', event => {
+            if (!event.isPrimary || event.button !== 0) return;
             svg.setPointerCapture(event.pointerId);
             inspect(event);
+        });
+        svg.addEventListener('lostpointercapture', event => {
+            if (event.isPrimary && dialog.open) inspection.select(inspection.day);
         });
         svg.addEventListener('keydown', event => {
             const keys = { ArrowLeft: selected - 1, ArrowRight: selected + 1, Home: 0, End: points.length - 1 };
             if (!Object.hasOwn(keys, event.key)) return;
             event.preventDefault();
-            showPoint(Math.max(0, Math.min(points.length - 1, keys[event.key])));
+            inspectPoint(Math.max(0, Math.min(points.length - 1, keys[event.key])));
         });
     }
 
-    return { buildPoints, priceRadius, yearLabel, initialize };
+    return { buildPoints, priceRadius, yearLabel, createInspection, initialize };
 })();
 
 if (typeof module === 'object' && module.exports) module.exports = BitcoinSpiral;

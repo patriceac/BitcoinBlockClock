@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { buildPoints, priceRadius, yearLabel } = require('../app/src/main/assets/bitcoin-spiral');
+const { buildPoints, priceRadius, yearLabel, createInspection } = require('../app/src/main/assets/bitcoin-spiral');
 
 test('calendar years turn clockwise from north, including leap years, with equal price decades', () => {
     const seed = { start: '2021-01-01', prices: [10] };
@@ -35,4 +35,30 @@ test('marks the deepest drop in each turn and moves the current marker when a de
     assert.deepEqual(lows(Date.UTC(2025, 0, 1)), [[100, false], [800, true]]);
     assert.deepEqual(lows(Date.UTC(2025, 0, 2)), [[100, false], [80, true]]);
     assert.deepEqual(lows(Date.UTC(2025, 0, 3)), [[100, false], [40, true]]);
+});
+
+test('inspection expires five seconds after the last input or release, and closing cancels it', t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    let releases = 0;
+    const inspection = createInspection(() => releases++);
+    inspection.select(10);
+    t.mock.timers.tick(4000);
+    inspection.select(11);
+    t.mock.timers.tick(4999);
+    assert.equal(inspection.day, 11);
+    t.mock.timers.tick(1);
+    assert.equal(inspection.day, null);
+    assert.equal(releases, 1);
+
+    inspection.select(12, true);
+    t.mock.timers.tick(6000);
+    assert.equal(inspection.day, 12);
+    inspection.select(inspection.day);
+    t.mock.timers.tick(5000);
+    assert.equal(releases, 2);
+
+    inspection.select(13);
+    inspection.select(null);
+    t.mock.timers.tick(5000);
+    assert.equal(releases, 2);
 });
