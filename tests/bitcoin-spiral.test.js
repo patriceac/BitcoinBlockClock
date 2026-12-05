@@ -27,9 +27,12 @@ test('merges dated observations in order, preserving gaps, rejecting bad and fut
     assert.equal(seed.prices[3], 63800);
 });
 
-test('cycle low is the deepest relative drop in a completed turn and the open turn has none', () => {
+test('marks the deepest drop in each turn and moves the current marker when a deeper low arrives', () => {
     const seed = { start: '2021-01-01', prices: [100, 25, 1000, 100, 650, 200] };
-    const completed = buildPoints(seed, { '2025-01-01': 800, '2025-01-02': 80 }, Date.UTC(2025, 0, 2));
-    assert.deepEqual(completed.filter(p => p.low).map(p => p.day), [Date.UTC(2021, 0, 4) / 86400000]);
-    assert.ok(buildPoints(seed, {}, Date.UTC(2024, 0, 1)).every(p => !p.low));
+    const updates = { '2025-01-01': 800, '2025-01-02': 80, '2025-01-03': 40 };
+    const lows = (now) => buildPoints(seed, updates, now).filter(p => p.low).map(p => [p.price, !!p.lowSoFar]);
+    assert.deepEqual(lows(Date.UTC(2024, 11, 31)), [[100, true]]);
+    assert.deepEqual(lows(Date.UTC(2025, 0, 1)), [[100, false], [800, true]]);
+    assert.deepEqual(lows(Date.UTC(2025, 0, 2)), [[100, false], [80, true]]);
+    assert.deepEqual(lows(Date.UTC(2025, 0, 3)), [[100, false], [40, true]]);
 });

@@ -47,7 +47,7 @@ const BitcoinSpiral = (() => {
                 previousTurn = turn;
                 turnPeak = 0;
                 deepestDrop = 0;
-                turnLow = null;
+                turnLow = point;
             }
             turnPeak = Math.max(turnPeak, price);
             const drop = 1 - price / turnPeak;
@@ -58,6 +58,10 @@ const BitcoinSpiral = (() => {
             record = Math.max(record, price);
             points.push(point);
         });
+        if (turnLow) {
+            turnLow.low = true;
+            turnLow.lowSoFar = true;
+        }
         return points;
     }
 
@@ -156,7 +160,7 @@ const BitcoinSpiral = (() => {
             document.getElementById('spiralPrice').textContent = (point.price < 1 ? cents : usd).format(point.price);
             const events = [];
             if (point.halving) events.push('Halving', 'Block ' + point.halving.toLocaleString('en-US'));
-            if (point.low) events.push('Cycle low');
+            if (point.low) events.push(point.lowSoFar ? 'Cycle low so far' : 'Cycle low');
             if (point.high) events.push('All-time high');
             document.getElementById('spiralEvent').textContent = events.join(' · ') || 'BTC / USD';
         }
