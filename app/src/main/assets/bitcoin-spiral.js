@@ -142,8 +142,9 @@ const BitcoinSpiral = (() => {
     }
 
     function createInspection(onRelease, delayMs) {
-        let day = null, timer;
+        let day = null, timer, mouseInside = false;
         function release() {
+            mouseInside = false;
             if (day === null) return;
             clearTimeout(timer);
             day = null;
@@ -152,10 +153,15 @@ const BitcoinSpiral = (() => {
         return {
             get day() { return day; },
             release,
+            mouseEnter() {
+                mouseInside = true;
+                clearTimeout(timer);
+            },
             select(selectedDay, held = false) {
                 clearTimeout(timer);
                 day = selectedDay;
-                if (day !== null && !held) timer = setTimeout(release, delayMs);
+                if (day === null) mouseInside = false;
+                else if (!held && !mouseInside) timer = setTimeout(release, delayMs);
             }
         };
     }
@@ -277,13 +283,16 @@ const BitcoinSpiral = (() => {
         document.addEventListener('visibilitychange', refresh);
         window.addEventListener('online', () => { retryAfter = 0; refresh(); });
         new ResizeObserver(draw).observe(svg);
+        svg.addEventListener('pointerenter', event => {
+            if (event.pointerType === 'mouse') inspection.mouseEnter();
+        });
         svg.addEventListener('pointermove', inspect);
         svg.addEventListener('pointerleave', event => {
             if (event.pointerType === 'mouse') inspection.release();
         });
         svg.addEventListener('pointerdown', event => {
             if (!event.isPrimary || event.button !== 0) return;
-            svg.setPointerCapture(event.pointerId);
+            if (event.pointerType !== 'mouse') svg.setPointerCapture(event.pointerId);
             inspect(event);
         });
         svg.addEventListener('lostpointercapture', event => {

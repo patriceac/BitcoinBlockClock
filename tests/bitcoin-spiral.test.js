@@ -37,7 +37,7 @@ test('marks the deepest drop in each turn and moves the current marker when a de
     assert.deepEqual(lows(Date.UTC(2025, 0, 3)), [[100, false], [40, true]]);
 });
 
-test('inspection expires one second after the last input or lift, resets on mouse exit, and cancels on close', t => {
+test('mouse inspection lasts until exit, keyboard and touch expire after one second, and close cancels', t => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     let releases = 0;
     const inspection = createInspection(() => releases++, 1000);
@@ -60,11 +60,17 @@ test('inspection expires one second after the last input or lift, resets on mous
     assert.equal(releases, 2);
 
     inspection.select(13);
+    inspection.mouseEnter();
+    t.mock.timers.tick(2000);
+    assert.equal(inspection.day, 13);
+    inspection.select(14);
+    t.mock.timers.tick(2000);
+    assert.equal(inspection.day, 14);
     inspection.release();
     assert.equal(inspection.day, null);
     assert.equal(releases, 3);
 
-    inspection.select(14);
+    inspection.select(15);
     inspection.select(null);
     t.mock.timers.tick(1000);
     assert.equal(releases, 3);
