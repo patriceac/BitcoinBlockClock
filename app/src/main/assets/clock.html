@@ -3985,6 +3985,7 @@
         .chart-ta-zone { fill: rgba(91, 220, 211, 0.10); }
         .chart-ta-zone[data-side="resistance"] { fill: rgba(232, 189, 134, 0.12); }
         .chart-ta-marker { fill: #b5f0e9; stroke: #101c23; stroke-width: 2px; }
+        .chart-ta-leader { stroke: #b5f0e9; stroke-width: 1px; }
         .chart-ta-marker[data-event-kind^="possible-"] { fill: #101c23; stroke: #b5f0e9; }
         .chart-ta-label[data-event-kind^="failed"] { fill: #efba90; }
 
@@ -5242,6 +5243,7 @@
             const tentativeMinConfidence = Number(rangeConfig?.tentativeMinConfidence);
             const scanOptions = {
                 qualityMultiplier,
+                includeClosingRange: commentaryEligible,
                 windowMs: rangeConfig?.windowMs,
                 maxPatterns: 2,
                 maxTotalPatterns: 4,
@@ -5334,7 +5336,7 @@
         }));
         const aggregatedCandles = engine.aggregateClosedCandles(rawCandles, config.bucketMs, config.krakenIntervalMinutes * 60000);
         const latestCandle = aggregatedCandles[aggregatedCandles.length - 1];
-        const windowStartMs = latestCandle ? latestCandle.timeMs - config.windowMs - config.bucketMs * engine.eventLookbackCandles : Infinity;
+        const windowStartMs = latestCandle ? latestCandle.timeMs - 2 * config.windowMs : Infinity;
         const candles = aggregatedCandles.filter(candle => candle.timeMs >= windowStartMs);
         if (candles.length < 30) {
             throw new Error(`Automatic chart scan received only ${candles.length} committed candles.`);
@@ -5428,6 +5430,11 @@
         return `${pattern.label || 'Chart structure'} · ${count} ${contacts}`;
     }
 
+    function getVisibleAutoscanZones(context) {
+        if (!context || (!mobileChartAutoscanDetails && context.displayPatterns.some(p => p.priceBasis === 'close'))) return [];
+        return context.zones;
+    }
+
     function updateMobileMarketNote() {
         const note = document.getElementById('mobileMarketNote');
         const noteText = document.getElementById('mobileMarketNoteText');
@@ -5442,7 +5449,6 @@
             result.context = engine.buildMarketContext(result.candles, result, {
                 price: mobileLatestPrices[mobileSelectedCurrency],
                 priceTimeMs: Date.now() - mobileLatestPrices.asOf <= 2 * VISIBLE_REFRESH_INTERVAL_MS ? mobileLatestPrices.asOf : null,
-                showMoreStructures: mobileChartAutoscanDetails,
                 drawings: getCurrentMobileChartDrawings()
             });
         }
@@ -5453,18 +5459,16 @@
             return;
         }
         const stale = Date.now() - context.asOfTimeMs > config.bucketMs + config.cacheTtlMs;
-        const nearby = context.zones.find(zone => Math.abs(zone.distancePercent) < 0.6);
-        const event = context.events[0];
-        const live = context.pendingBreak;
-        const states = [];
-        if (live) states.push(`${getMobileChartEventLabel(live)} (${live.closedOutside}/2 candle closes)`);
-        if (event) states.push(`${getMobileChartEventLabel(event)} (${formatMobileChartAge(event.eventTimeMs + config.bucketMs)} ago)`);
-        const state = states.join('. ') || 'No recent detected crossing';
+        const zones = getVisibleAutoscanZones(context);
+        const nearby = zones.find(zone => Math.abs(zone.distancePercent) < 0.6);
+        const event = context.chartEvent;
+        const when = event?.pending ? `${event.closedOutside}/2 candle closes`
+            : event && `${formatMobileChartAge(event.eventTimeMs + config.bucketMs)} ago`;
+        const state = event ? `${getMobileChartEventLabel(event)} (${when})` : 'No recent detected crossing';
         noteText.textContent = `${config.candleLabel} · ${context.trend} trend. ${nearby ? `Near ${nearby.side}. ` : ''}${state}.${stale ? ' Candle data is stale.' : ''}`;
-        const details = context.zones.map(zone => `${zone.side === 'support' ? 'Support' : 'Resistance'} ${formatCurrencyValue(zone.low, mobileSelectedCurrency)}–${formatCurrencyValue(zone.high, mobileSelectedCurrency)} · ${zone.touches} touches · tested ${formatMobileChartAge(zone.lastTestTimeMs)} ago`);
+        const details = zones.map(zone => `${zone.side === 'support' ? 'Support' : 'Resistance'} ${formatCurrencyValue(zone.low, mobileSelectedCurrency)}–${formatCurrencyValue(zone.high, mobileSelectedCurrency)} · ${zone.touches} touches · tested ${formatMobileChartAge(zone.lastTestTimeMs)} ago`);
         details.push(...context.displayPatterns.map(formatMobileChartPatternEvidence));
-        if (live) details.push(`Live price vs. ${live.patternLabel.toLowerCase()}`);
-        if (event) details.push(`${event.patternLabel} · ${formatMobileChartAge(event.eventTimeMs + config.bucketMs)} ago`);
+        if (event?.pending) details.push(`Live price vs. ${event.patternLabel.toLowerCase()}`);
         if (!details.length) details.push('No nearby levels with repeated tests.');
         details.push(`Closed through ${new Date(context.asOfTimeMs).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}`);
         if (mobileChartAutoscanDetails) details.push('Extra lines include historical and tentative structures.');
@@ -5484,7 +5488,10 @@
             breakout: 'Breakout confirmed', breakdown: 'Breakdown confirmed',
             'failed-breakout': 'Breakout failed', 'failed-breakdown': 'Breakdown failed', 'retest-held': 'Retest held'
         })[event.kind] || 'Closed';
-        return compact ? action : `${action} ${side} ${level}`;
+        if (!compact) return `${action} ${side} ${level}`;
+        const shortLevel = event.boundary >= 1000
+            ? `${mobileSelectedCurrency === 'EUR' ? '€' : '$'}${(event.boundary / 1000).toFixed(1)}k` : level;
+        return `${action.replace(' confirmed', '')} · ${shortLevel}`;
     }
 
     function syncMobileChartAutoscanControls() {
@@ -5494,7 +5501,7 @@
         const countElement = document.getElementById('mobileChartAutoscanCount');
         const patterns = getCurrentMobileChartAutoscanPatterns();
         const tentativePatterns = getCurrentMobileChartAutoscanTentativePatterns();
-        const zoneCount = mobileChartAutoscanEnabled ? getCurrentMobileChartAutoscanResult()?.context?.zones.length || 0 : 0;
+        const zoneCount = mobileChartAutoscanEnabled ? getVisibleAutoscanZones(getCurrentMobileChartAutoscanResult()?.context).length : 0;
         const patternCount = patterns.length + tentativePatterns.length + zoneCount;
         const busy = mobileChartAutoscanEnabled && mobileChartAutoscanBusyScopes.has(scopeKey);
 
@@ -8351,7 +8358,8 @@
         const occupied = [];
         const label = (text, x, y, anchor = 'end', kind = '') => {
             const width = Math.min(plot.width, text.length * 6.3);
-            const left = anchor === 'end' ? x - width : x;
+            const left = Math.max(plot.left, Math.min(plot.right - width, anchor === 'end' ? x - width : x));
+            x = anchor === 'end' ? left + width : left;
             y = Math.max(plot.top + 12, Math.min(plot.bottom - 4, y));
             for (let offset = 0; offset < 6; offset++) {
                 const candidate = y + (offset % 2 ? -1 : 1) * Math.ceil(offset / 2) * 15;
@@ -8366,10 +8374,10 @@
                 node.textContent = text;
                 group.appendChild(node);
                 occupied.push({ left, right: left + width, y: candidate });
-                return;
+                return { x, y: candidate };
             }
         };
-        context.zones.forEach(zone => {
+        getVisibleAutoscanZones(context).forEach(zone => {
             const top = Math.max(plot.top, yScale(zone.high));
             const bottom = Math.min(plot.bottom, yScale(zone.low));
             if (bottom >= top) {
@@ -8387,12 +8395,14 @@
             label(`${zone.side === 'support' ? 'Support' : 'Resistance'} ${formatCurrencyValue(zone.level, mobileSelectedCurrency)} · ${distance >= 0 ? '+' : ''}${distance.toFixed(1)}%${offscreen}`,
                 plot.left + 4, yScale(zone.level) - 7, 'start');
         });
-        const events = context.pendingBreak ? [context.pendingBreak, ...context.events] : context.events;
-        events.forEach(event => {
-            if (event.eventTimeMs < geometry.minTime || event.eventTimeMs > geometry.maxTime
-                || event.close < geometry.domainMin || event.close > geometry.domainMax) return;
-            const x = xScale(event.eventTimeMs);
-            const y = yScale(event.close);
+        const event = context.chartEvent;
+        if (event) {
+            const timeMs = event.marker?.timeMs ?? event.eventTimeMs;
+            const value = event.marker?.value ?? event.close;
+            if (timeMs < geometry.minTime || timeMs > geometry.maxTime
+                || value < geometry.domainMin || value > geometry.domainMax) return;
+            const x = xScale(timeMs);
+            const y = yScale(value);
             const dot = createChartSvgElement('circle');
             dot.setAttribute('class', 'chart-ta-marker');
             dot.setAttribute('cx', x);
@@ -8404,8 +8414,17 @@
             dot.appendChild(title);
             group.appendChild(dot);
             const rightHalf = x > plot.left + plot.width / 2;
-            label(getMobileChartEventLabel(event, !mobileChartAutoscanDetails), rightHalf ? x - 7 : x + 7, y - 12, rightHalf ? 'end' : 'start', event.kind);
-        });
+            const text = label(getMobileChartEventLabel(event, true), rightHalf ? x - 22 : x + 22, y - 25,
+                rightHalf ? 'end' : 'start', event.kind);
+            if (!text) return;
+            const leader = createChartSvgElement('line');
+            leader.setAttribute('class', 'chart-ta-leader');
+            leader.setAttribute('x1', x);
+            leader.setAttribute('y1', y);
+            leader.setAttribute('x2', text.x);
+            leader.setAttribute('y2', text.y + 2);
+            group.insertBefore(leader, dot);
+        }
     }
 
     function renderMobileChartDrawingLayers({

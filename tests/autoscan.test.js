@@ -197,22 +197,52 @@ test('Day draws both sides of the December 6 closing range before and through th
     assert.deepEqual([upper, lower].map(p => p.anchors[0]), [3, 18].map(i => ({
         timeMs: candles[i].timeMs, value: candles[i].close
     })));
-    assert.ok([upper, lower].every(p => p.anchors[1].timeMs === candles.at(-1).timeMs + INTERVAL_MS));
+    const event = context.chartEvent;
+    assert.ok([upper, lower].every(p => p.anchors[1].timeMs === event.marker.timeMs));
+    assert.ok(event.marker.timeMs < event.eventTimeMs);
+    assert.equal(event.marker.value, upper.anchors[1].value);
     assert.ok(Math.abs(upper.anchors[1].value - 44200) < 70);
-    assert.ok(Math.abs(lower.anchors[1].value - 43860) < 100);
-    const event = context.events[0];
+    assert.equal(lower.anchors[1].value, autoscan.lineValueAtTime(lower.lines.lower, event.marker.timeMs));
     assert.equal(event.kind, 'breakout');
     assert.equal(event.patternId, upper.id);
     assert.equal(event.boundary, autoscan.lineValueAtTime(upper.lines.upper, event.eventTimeMs));
+    const returned = [...candles, ...[43970, 43930].map((close, i) => ({
+        timeMs: candles.at(-1).timeMs + (i + 1) * INTERVAL_MS, close
+    }))];
+    const failed = autoscan.buildMarketContext(returned, autoscan.scanMarket(returned)).chartEvent;
+    assert.equal(failed.kind, 'failed-breakout');
+    assert.equal(failed.eventTimeMs, returned.at(-1).timeMs);
     const later = [...candles];
-    for (let i = 1; i <= 16; i++) later.push({ timeMs: candles.at(-1).timeMs + i * INTERVAL_MS, close: 44720 + i });
-    const day = { windowMs: 144 * INTERVAL_MS };
+    const rally = [44903, 44800, 44741, 44804, 44898, 45139, 45094, 45038, 44962, 45146, 44944, 45126, 45354, 45759, 46724, 46831];
+    rally.forEach((close, i) => later.push({ timeMs: candles.at(-1).timeMs + (i + 1) * INTERVAL_MS, close }));
+    const day = { windowMs: 144 * INTERVAL_MS, lookbackWindows: [30, 45, 60, 90, 120] };
     const rolled = autoscan.scanMarket(later.slice(0, candles.length + 5), day);
     assert.equal(rolled.candles.length, 145);
     assert.deepEqual(rolled.rangeBoundaries.map(p => p.id), [upper.id, lower.id]);
     assert.equal(autoscan.buildMarketContext(rolled.candles, rolled).events[0].patternId, upper.id);
-    assert.deepEqual(autoscan.scanMarket(later, day).rangeBoundaries, []);
+    for (const data of [later.slice(0, -1), later]) {
+        const scan = autoscan.scanMarket(data, day);
+        const view = autoscan.buildMarketContext(scan.candles, scan, { price: 46869, priceTimeMs: data.at(-1).timeMs + INTERVAL_MS });
+        assert.deepEqual(view.displayPatterns.map(p => p.id), [upper.id, lower.id]);
+        assert.equal(view.displayPatterns[0].anchors[0].timeMs, candles[46].timeMs);
+        assert.deepEqual(view.events, [view.chartEvent]);
+        assert.equal(view.chartEvent.eventTimeMs, event.eventTimeMs);
+        assert.equal(view.chartEvent.marker.timeMs, event.marker.timeMs);
+        assert.equal(view.pendingBreak, null);
+    }
+    const quiet = Array.from({ length: 145 }, (_, i) => ({ timeMs: later.at(-1).timeMs + (i + 1) * INTERVAL_MS, close: 46869 }));
+    assert.deepEqual(autoscan.scanMarket([...later, ...quiet], day).rangeBoundaries, []);
     assert.deepEqual(autoscan.scanMarket(makeNoisyHorizontalRange()).rangeBoundaries, []);
+});
+
+test('a newly fitted line cannot announce a live crossing that already happened', () => {
+    const candles = Array.from({ length: 40 }, (_, i) => ({ timeMs: START_TIME_MS + i * INTERVAL_MS, close: i === 39 ? 110 : 100 }));
+    const now = candles.at(-1).timeMs + INTERVAL_MS;
+    const line = { baseTimeMs: START_TIME_MS, intervalMs: INTERVAL_MS, intercept: 105, slope: 0 };
+    const watched = { id: 'new-fit', availableTimeMs: now, lines: { upper: line }, breakBuffer: 1 };
+    const result = autoscan.buildMarketContext(candles, { watchedPatterns: [watched] }, { price: 112, priceTimeMs: now });
+    assert.equal(result.chartEvent, undefined);
+    assert.equal(result.pendingBreak, null);
 });
 
 test('break markers use the confirmation candle and cannot precede pattern availability', () => {

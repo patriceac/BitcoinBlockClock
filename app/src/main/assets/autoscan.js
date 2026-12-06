@@ -584,9 +584,9 @@
         return getBreakBuffer(getVolatility(formation), (formation.at(-1) || candles[0]).close);
     }
 
-    function hasBrokenBoundary(candles, startIndex, line, upper, buffer, endIndex = candles.length) {
+    function hasBrokenBoundary(candles, startIndex, line, upper, buffer) {
         let lastOutsideTime = -Infinity;
-        for (let index = startIndex; index < endIndex; index++) {
+        for (let index = startIndex; index < candles.length; index++) {
             const candle = candles[index];
             const offset = candle.close - lineValueAtTime(line, candle.timeMs);
             if ((upper ? offset : -offset) > buffer) {
@@ -645,11 +645,7 @@
                 const buffer = closingCandles
                     ? getBreakBuffer(getVolatility(closingCandles.slice(0, knownCount)), closingCandles[knownCount - 1].close)
                     : context.breakBuffer;
-                // Keep a recently broken outline only if its last swing was already established.
-                const checkUntil = closingCandles
-                    ? Math.max(knownCount, closingCandles.length - options.eventLookbackCandles)
-                    : context.candles.length;
-                if (hasBrokenBoundary(context.candles, first.index, line, upper, buffer, checkUntil)) continue;
+                if (hasBrokenBoundary(context.candles, first.index, line, upper, buffer)) continue;
 
                 bestScore = score;
                 best = {
@@ -667,6 +663,7 @@
                 if (closingCandles) {
                     best.id = `autoscan-close-${side}-${first.timeMs}-${last.timeMs}`;
                     best.priceBasis = 'close';
+                    best.closingTouches = [first, ...contacts, last].map(({ timeMs, value }) => ({ timeMs, value }));
                     best.breakBuffer = buffer;
                     best.availableTimeMs = closingCandles[knownCount - 1].timeMs + context.intervalMs;
                 } else {
@@ -693,6 +690,74 @@
         const widthAt = timeMs => lineValueAtTime(upper.lines.upper, timeMs) - lineValueAtTime(lower.lines.lower, timeMs);
         const width = widthAt(context.projectionTimeMs);
         return width > 0 && width < widthAt(start) * 0.8 ? [upper, lower] : [];
+    }
+
+    function rangeExitPoint(pattern, candles, firstOutside, confirmation, availableTimeMs) {
+        const line = pattern.lines.upper || pattern.lines.lower;
+        const gap = candle => (candle.close - lineValueAtTime(line, candle.timeMs)) * (pattern.lines.upper ? 1 : -1);
+        for (let i = firstOutside; i > 0; i--) {
+            const a = candles[i - 1], b = candles[i];
+            if (a.timeMs < availableTimeMs || b.timeMs - a.timeMs !== line.intervalMs) break;
+            const before = gap(a);
+            if (before > 0) continue;
+            const timeMs = a.timeMs + line.intervalMs * (-before / (gap(b) - before));
+            return { timeMs, value: lineValueAtTime(line, timeMs) };
+        }
+        return { timeMs: confirmation.timeMs, value: confirmation.close };
+    }
+
+    function scanClosingRange(history, visible, options) {
+        let active = detectClosingRange(visible, options);
+        if (!active.length && history.length > visible.length) {
+            active = detectClosingRange(history.slice(-visible.length - options.eventLookbackCandles), options);
+        }
+        if (active.length) return { rangeBoundaries: active };
+
+        // Reconstruct the range as it stood when a swing was confirmed. Later price action
+        // can confirm its exit, but cannot move the lines or turn the rally into a new setup.
+        const pivots = detectPivots(visible.map(({ timeMs, close }) => ({ timeMs, close })));
+        const offset = history.length - visible.length;
+        const ends = [...new Set([...pivots.highs, ...pivots.lows].map(p => offset + p.index + pivots.span + 1))]
+            .sort((a, b) => b - a);
+        const start = visible[0].timeMs;
+        const windowMs = visible.at(-1).timeMs - start;
+        const searched = new Set();
+        for (const end of ends) {
+            const last = history[end - 1].timeMs;
+            if (last < start + windowMs / 3) break;
+            const formation = history.slice(Math.max(0, end - visible.length), end).filter(c => c.timeMs >= last - windowMs);
+            if (formation.length < options.minCandles) continue;
+            const pair = detectClosingRange(formation, options);
+            if (!pair.length) continue;
+            const key = pair.map(p => p.id).join('|');
+            if (searched.has(key)) continue;
+            searched.add(key);
+            const availableTimeMs = Math.max(...pair.map(p => p.availableTimeMs));
+            const first = pair.flatMap(pattern => {
+                const direction = pattern.lines.upper ? 'up' : 'down';
+                const [crossing] = findConfirmedCrossings({ ...pattern, availableTimeMs }, visible, direction,
+                    pattern.breakBuffer, { ...options, eventLookbackCandles: visible.length });
+                return crossing ? [{ pattern, ...crossing }] : [];
+            }).sort((a, b) => a.confirmIndex - b.confirmIndex)[0];
+            if (!first) continue;
+            const confirmation = visible[first.confirmIndex];
+            const timeMs = confirmation.timeMs;
+            if (timeMs < last || timeMs - Math.max(start, ...pair.map(p => p.formation.startTimeMs)) < windowMs / 3
+                || lineValueAtTime(pair[0].lines.upper, timeMs) <= lineValueAtTime(pair[1].lines.lower, timeMs)) continue;
+            const [rangeBreak] = detectSignificantEvents([first.pattern], visible,
+                { ...options, eventLookbackCandles: visible.length, confirmedAtMs: timeMs });
+            if (!rangeBreak) continue;
+            const exit = rangeExitPoint(first.pattern, visible, first.firstOutsideIndex, confirmation, availableTimeMs);
+            const rangeBoundaries = pair.map(p => {
+                const touches = p.closingTouches.filter(touch => touch.timeMs >= start);
+                const anchor = touches.length >= 2 ? touches[0] : p.anchors[0];
+                const value = lineValueAtTime(p.lines.upper || p.lines.lower, exit.timeMs);
+                return { ...p, anchors: [anchor, { timeMs: exit.timeMs, value }], projectionTimeMs: exit.timeMs, validUntilMs: timeMs };
+            });
+            const marker = rangeBreak.eventTimeMs === timeMs ? exit : { timeMs: rangeBreak.eventTimeMs, value: rangeBreak.close };
+            return { rangeBoundaries, rangeBreak: { ...rangeBreak, marker } };
+        }
+        return { rangeBoundaries: [] };
     }
 
     function getPairedBoundaryFits(context) {
@@ -1584,7 +1649,8 @@
                 getPatternDirections(pattern).forEach(direction => {
                     const crossings = findConfirmedCrossings(pattern, candles, direction, buffer, options)
                         .filter(crossing => candles[crossing.confirmIndex].timeMs <= validUntil);
-                    const crossing = crossings[crossings.length - 1];
+                    const crossing = options.confirmedAtMs === undefined ? crossings.at(-1)
+                        : crossings.find(item => candles[item.confirmIndex].timeMs === options.confirmedAtMs);
                     if (!crossing) {
                         return;
                     }
@@ -1801,17 +1867,10 @@
             return scanMarketWindow(candles, options);
         }
 
-        let rangeBoundaries = [];
-        if (options.includeClosingRange !== false) {
-            rangeBoundaries = detectClosingRange(candles, options);
-            // A swing that just left the viewport can still define a visible breakout.
-            if (!rangeBoundaries.length && history.length > candles.length) {
-                rangeBoundaries = detectClosingRange(history.slice(-candles.length - options.eventLookbackCandles), options);
-            }
-        }
+        const range = options.includeClosingRange === false ? { rangeBoundaries: [] } : scanClosingRange(history, candles, options);
         const windowSegments = getScanWindowSegments(candles, options);
         if (windowSegments.length === 1) {
-            return { ...scanMarketWindow(candles, options), rangeBoundaries };
+            return { ...scanMarketWindow(candles, options), ...range };
         }
 
         const windowResults = windowSegments.map(segment => {
@@ -1871,7 +1930,7 @@
             patterns,
             currentPatterns: windowResults.filter(window => window.isCurrent)
                 .flatMap(window => window.result.currentPatterns),
-            rangeBoundaries,
+            ...range,
             events,
             diagnostics: {
                 ...fullWindowResult.result.diagnostics,
@@ -2000,13 +2059,13 @@
             for (const direction of getPatternDirections(pattern)) {
                 if (!isOutsidePattern(pattern, { timeMs: bucket, close: price }, direction, buffer)) continue;
                 const outside = isOutsidePattern(pattern, latest, direction, buffer);
-                if (outside && (previous.timeMs + intervalMs !== latest.timeMs
+                if (outside && (latest.timeMs < pattern.availableTimeMs || previous.timeMs + intervalMs !== latest.timeMs
                     || isOutsidePattern(pattern, previous, direction, buffer))) continue;
                 const line = direction === 'up' ? pattern.lines.upper : pattern.lines.lower;
                 return { kind: direction === 'up' ? 'possible-breakout' : 'possible-breakdown',
                     direction, patternLabel: pattern.label, patternId: pattern.id, eventTimeMs: bucket,
                     close: price, boundary: lineValueAtTime(line, bucket),
-                    closedOutside: Number(outside && latest.timeMs >= pattern.availableTimeMs), pending: true };
+                    closedOutside: Number(outside), pending: true };
             }
         }
         return null;
@@ -2079,21 +2138,17 @@
         const recentEvents = [...extraEvents, ...(scanResult?.events || [])]
             .filter(event => event.eventTimeMs <= latest.timeMs && latest.timeMs - event.eventTimeMs <= intervalMs * 12);
         const drawnOrRange = [...drawings, ...range];
-        const primaryEvents = range.length && !options.showMoreStructures
-            ? recentEvents.filter(event => drawnOrRange.some(pattern => pattern.id === event.patternId)) : [];
-        const events = (primaryEvents.length ? primaryEvents : recentEvents)
-            .sort((left, right) => right.eventTimeMs - left.eventTimeMs || right.priority - left.priority)
-            .filter((event, index, all) => !all.slice(0, index).some(previous => (
-                previous.kind === event.kind && previous.direction === event.direction
-                && Math.abs(previous.eventTimeMs - event.eventTimeMs) <= intervalMs * 2
-                && Math.abs(previous.boundary - event.boundary) <= tolerance
-            ))).slice(0, 3);
+        const matching = recentEvents.filter(event => drawnOrRange.some(p => p.id === event.patternId));
+        const confirmed = scanResult?.rangeBreak || (range.length ? matching : recentEvents)
+            .sort((left, right) => right.eventTimeMs - left.eventTimeMs || right.priority - left.priority)[0];
         const monitored = [...(scanResult?.currentPatterns || []), ...(scanResult?.watchedPatterns || [])]
             .filter(pattern => !isTentativePattern(pattern) && pattern.scanIsCurrent !== false);
-        const livePatterns = primaryEvents.length ? drawnOrRange : [...drawings, ...displayPatterns, ...zonePatterns, ...monitored];
+        const livePatterns = range.length ? drawnOrRange : [...drawings, ...displayPatterns, ...zonePatterns, ...monitored];
         const live = Number.isFinite(options.priceTimeMs) && Number(options.price) > 0
             ? pendingBreak(livePatterns, candles, price, options.priceTimeMs, intervalMs) : null;
-        return { price, trend, zones: nearestZones, activePattern, displayPatterns, events, pendingBreak: live,
+        const pending = live && live.direction !== confirmed?.direction ? live : null;
+        const chartEvent = scanResult?.rangeBreak || pending || confirmed;
+        return { price, trend, zones: nearestZones, activePattern, displayPatterns, events: confirmed ? [confirmed] : [], pendingBreak: pending, chartEvent,
             intervalMs, asOfTimeMs: latest.timeMs + intervalMs };
     }
 
