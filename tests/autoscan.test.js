@@ -170,6 +170,51 @@ test('Day selects the widely tested resistance over a newer, steeper run of high
     assert.equal(autoscan.lineValueAtTime(line.lines.upper, candles.at(-1).timeMs), ceiling(143));
 });
 
+test('Day draws both sides of the December 6 closing range before and through the breakout', () => {
+    // The displayed ten-minute closes, rounded to dollars, with the two prominent intrabar wicks.
+    const closes = [
+        44702, 44640, 43601, 44746, 43804, 44073, 43730, 43848, 43903, 43897, 43199, 43418,
+        42934, 42645, 42023, 42460, 41552, 41273, 41122, 41423, 41891, 41902, 42052, 42250,
+        42978, 43397, 43520, 42874, 42940, 42906, 42606, 42777, 42904, 42431, 42355, 42223,
+        42177, 42388, 42376, 42634, 42848, 43300, 43076, 43274, 44351, 44398, 44575, 44350,
+        44308, 43908, 43970, 43407, 43504, 43519, 43338, 43117, 43185, 43073, 42785, 43154,
+        43417, 43372, 43224, 43286, 43189, 43167, 43240, 43371, 43625, 43683, 43751, 43609,
+        43690, 43517, 43740, 43393, 43268, 42842, 43045, 42742, 42594, 42710, 42813, 43028,
+        43146, 43273, 43237, 43178, 43094, 43064, 42936, 43460, 43422, 43458, 43312, 43480,
+        43638, 43545, 43580, 43668, 43813, 43695, 44091, 44081, 44384, 44278, 44152, 44094,
+        44146, 44212, 44324, 44203, 44223, 43989, 43895, 43878, 43992, 43856, 43892, 43927,
+        43999, 43804, 43906, 43803, 43731, 43575, 43418, 43633, 43605, 43868, 44008, 43956,
+        43882, 43822, 43880, 43947, 43964, 43925, 43854, 43915, 43994, 44230, 44340, 44582, 44719
+    ];
+    const candles = closes.map((close, i) => ({ timeMs: START_TIME_MS + i * INTERVAL_MS, close }));
+    candles[46].high = 45000;
+    candles[80].low = 41750;
+    const before = autoscan.scanMarket(candles.slice(0, 141)).rangeBoundaries;
+    const context = autoscan.buildMarketContext(candles, autoscan.scanMarket(candles));
+    const [upper, lower] = context.displayPatterns;
+    assert.deepEqual(context.displayPatterns.map(p => p.id), before.map(p => p.id));
+    assert.deepEqual([upper.variant, lower.variant], ['falling-resistance', 'rising-support']);
+    assert.deepEqual([upper, lower].map(p => p.anchors[0]), [3, 18].map(i => ({
+        timeMs: candles[i].timeMs, value: candles[i].close
+    })));
+    assert.ok([upper, lower].every(p => p.anchors[1].timeMs === candles.at(-1).timeMs + INTERVAL_MS));
+    assert.ok(Math.abs(upper.anchors[1].value - 44200) < 70);
+    assert.ok(Math.abs(lower.anchors[1].value - 43860) < 100);
+    const event = context.events[0];
+    assert.equal(event.kind, 'breakout');
+    assert.equal(event.patternId, upper.id);
+    assert.equal(event.boundary, autoscan.lineValueAtTime(upper.lines.upper, event.eventTimeMs));
+    const later = [...candles];
+    for (let i = 1; i <= 16; i++) later.push({ timeMs: candles.at(-1).timeMs + i * INTERVAL_MS, close: 44720 + i });
+    const day = { windowMs: 144 * INTERVAL_MS };
+    const rolled = autoscan.scanMarket(later.slice(0, candles.length + 5), day);
+    assert.equal(rolled.candles.length, 145);
+    assert.deepEqual(rolled.rangeBoundaries.map(p => p.id), [upper.id, lower.id]);
+    assert.equal(autoscan.buildMarketContext(rolled.candles, rolled).events[0].patternId, upper.id);
+    assert.deepEqual(autoscan.scanMarket(later, day).rangeBoundaries, []);
+    assert.deepEqual(autoscan.scanMarket(makeNoisyHorizontalRange()).rangeBoundaries, []);
+});
+
 test('break markers use the confirmation candle and cannot precede pattern availability', () => {
     const formation = makeDescendingChannel();
     const pattern = autoscan.scanPatterns(formation).find(item => item.variant === 'descending-channel');

@@ -1,6 +1,6 @@
 {
   "name": "bitcoin-block-clock",
-  "version": "1.3.6",
+  "version": "1.3.7",
   "description": "Desktop Electron wrapper for Bitcoin Block Clock",
   "author": {
     "name": "patriceac",

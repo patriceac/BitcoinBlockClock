@@ -3884,11 +3884,11 @@
             stroke-width: 2.2;
         }
 
-        .chart-drawing-line.is-locked {
+        .chart-drawing-line.is-locked:not(.is-range-boundary) {
             stroke-opacity: 0.72;
         }
 
-        .chart-drawing-line.is-autoscan {
+        .chart-drawing-line.is-autoscan:not(.is-range-boundary) {
             stroke: rgba(91, 220, 211, 0.92);
             stroke-width: 1.5;
             stroke-dasharray: 6 5;
@@ -5154,8 +5154,10 @@
 
         const result = getCurrentMobileChartAutoscanResult();
         if (!result?.commentaryEligible) return [];
-        const active = [result.context?.activePattern].filter(Boolean);
-        return mobileChartAutoscanDetails ? [...active, ...result.patterns.filter(pattern => pattern.id !== active[0]?.id)] : active;
+        const primary = result.context?.displayPatterns || [];
+        return mobileChartAutoscanDetails
+            ? [...primary, ...result.patterns.filter(pattern => !primary.some(line => line.id === pattern.id))]
+            : primary;
     }
 
     function getCurrentMobileChartAutoscanTentativePatterns() {
@@ -5240,6 +5242,7 @@
             const tentativeMinConfidence = Number(rangeConfig?.tentativeMinConfidence);
             const scanOptions = {
                 qualityMultiplier,
+                windowMs: rangeConfig?.windowMs,
                 maxPatterns: 2,
                 maxTotalPatterns: 4,
                 minEpisodeDetections: 2,
@@ -5248,7 +5251,7 @@
             const scanResult = engine.scanMarket(candles, scanOptions);
             // Keep events already observed at a close; later fits must not relocate them.
             if (commentaryEligible) {
-                const cutoff = candles.at(-1).timeMs - rangeConfig.bucketMs * 12;
+                const cutoff = candles.at(-1).timeMs - rangeConfig.bucketMs * engine.eventLookbackCandles;
                 const previous = existingResult?.commentaryEligible ? existingResult : null;
                 scanResult.watchedPatterns = [...(previous?.watchedPatterns || []), ...(previous?.currentPatterns || [])]
                     .filter(pattern => pattern.availableTimeMs >= cutoff)
@@ -5282,7 +5285,7 @@
             const result = {
                 ...scanResult,
                 patterns,
-                context: commentaryEligible ? engine.buildMarketContext(candles, scanResult, { price: mobileLatestPrices[scopeKey.split(':')[0]] }) : null,
+                context: commentaryEligible ? engine.buildMarketContext(scanResult.candles, scanResult, { price: mobileLatestPrices[scopeKey.split(':')[0]] }) : null,
                 tentativePatterns,
                 source,
                 signature,
@@ -5331,7 +5334,7 @@
         }));
         const aggregatedCandles = engine.aggregateClosedCandles(rawCandles, config.bucketMs, config.krakenIntervalMinutes * 60000);
         const latestCandle = aggregatedCandles[aggregatedCandles.length - 1];
-        const windowStartMs = latestCandle ? latestCandle.timeMs - config.windowMs : Infinity;
+        const windowStartMs = latestCandle ? latestCandle.timeMs - config.windowMs - config.bucketMs * engine.eventLookbackCandles : Infinity;
         const candles = aggregatedCandles.filter(candle => candle.timeMs >= windowStartMs);
         if (candles.length < 30) {
             throw new Error(`Automatic chart scan received only ${candles.length} committed candles.`);
@@ -5420,6 +5423,7 @@
 
     function formatMobileChartPatternEvidence(pattern) {
         const count = Object.values(pattern.touches || {}).reduce((sum, value) => sum + value, 0);
+        if (pattern.priceBasis === 'close') return `${pattern.label} · ${count} closing-price ${pattern.lines.upper ? 'highs' : 'lows'}`;
         const contacts = pattern.wickTouches ? (pattern.lines.upper ? 'candle highs' : 'candle lows') : 'touches';
         return `${pattern.label || 'Chart structure'} · ${count} ${contacts}`;
     }
@@ -5438,6 +5442,7 @@
             result.context = engine.buildMarketContext(result.candles, result, {
                 price: mobileLatestPrices[mobileSelectedCurrency],
                 priceTimeMs: Date.now() - mobileLatestPrices.asOf <= 2 * VISIBLE_REFRESH_INTERVAL_MS ? mobileLatestPrices.asOf : null,
+                showMoreStructures: mobileChartAutoscanDetails,
                 drawings: getCurrentMobileChartDrawings()
             });
         }
@@ -5457,7 +5462,7 @@
         const state = states.join('. ') || 'No recent detected crossing';
         noteText.textContent = `${config.candleLabel} · ${context.trend} trend. ${nearby ? `Near ${nearby.side}. ` : ''}${state}.${stale ? ' Candle data is stale.' : ''}`;
         const details = context.zones.map(zone => `${zone.side === 'support' ? 'Support' : 'Resistance'} ${formatCurrencyValue(zone.low, mobileSelectedCurrency)}–${formatCurrencyValue(zone.high, mobileSelectedCurrency)} · ${zone.touches} touches · tested ${formatMobileChartAge(zone.lastTestTimeMs)} ago`);
-        if (context.activePattern) details.push(formatMobileChartPatternEvidence(context.activePattern));
+        details.push(...context.displayPatterns.map(formatMobileChartPatternEvidence));
         if (live) details.push(`Live price vs. ${live.patternLabel.toLowerCase()}`);
         if (event) details.push(`${event.patternLabel} · ${formatMobileChartAge(event.eventTimeMs + config.bucketMs)} ago`);
         if (!details.length) details.push('No nearby levels with repeated tests.');
@@ -5471,7 +5476,7 @@
         return minutes < 60 ? `${minutes}m` : (minutes < 1440 ? `${Math.floor(minutes / 60)}h` : `${Math.floor(minutes / 1440)}d`);
     }
 
-    function getMobileChartEventLabel(event) {
+    function getMobileChartEventLabel(event, compact = false) {
         const level = formatCurrencyValue(event.boundary, mobileSelectedCurrency);
         const side = event.close > event.boundary ? 'above' : (event.close < event.boundary ? 'below' : 'at');
         const action = ({
@@ -5479,7 +5484,7 @@
             breakout: 'Breakout confirmed', breakdown: 'Breakdown confirmed',
             'failed-breakout': 'Breakout failed', 'failed-breakdown': 'Breakdown failed', 'retest-held': 'Retest held'
         })[event.kind] || 'Closed';
-        return `${action} ${side} ${level}`;
+        return compact ? action : `${action} ${side} ${level}`;
     }
 
     function syncMobileChartAutoscanControls() {
@@ -8052,6 +8057,10 @@
         };
 
         if (drawing.type === 'trend') {
+            if (drawing.priceBasis === 'close' && drawing.anchors[0].timeMs < geometry.minTime) {
+                const line = drawing.lines.upper || drawing.lines.lower;
+                points[0] = { x: geometry.plot.left, y: geometry.yScale(getMobileChartAutoscanEngine().lineValueAtTime(line, geometry.minTime)) };
+            }
             addSegment(points[0], points[1]);
             for (const touch of drawing.wickTouches || []) {
                 const tip = projectMobileChartDrawingAnchor(touch, geometry);
@@ -8295,6 +8304,7 @@
                 isSelected ? 'is-selected' : '',
                 drawing.locked ? 'is-locked' : '',
                 isAutoscan ? 'is-autoscan' : '',
+                drawing.priceBasis === 'close' ? 'is-range-boundary' : '',
                 isTentative ? 'is-autoscan-tentative' : ''
             ].filter(Boolean).join(' ');
             appendMobileChartDrawingLine(drawingGroup, segment, classes);
@@ -8394,7 +8404,7 @@
             dot.appendChild(title);
             group.appendChild(dot);
             const rightHalf = x > plot.left + plot.width / 2;
-            label(getMobileChartEventLabel(event), rightHalf ? x - 7 : x + 7, y - 12, rightHalf ? 'end' : 'start', event.kind);
+            label(getMobileChartEventLabel(event, !mobileChartAutoscanDetails), rightHalf ? x - 7 : x + 7, y - 12, rightHalf ? 'end' : 'start', event.kind);
         });
     }
 

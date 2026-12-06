@@ -350,11 +350,11 @@
 
         return {
             ...pattern,
-            id: `autoscan-${hashString(signature)}`,
+            id: pattern.id ?? `autoscan-${hashString(signature)}`,
             label: getPatternLabel(pattern),
             confidence,
-            availableTimeMs: context.candles[context.candles.length - 1].timeMs + context.intervalMs,
-            breakBuffer: context.breakBuffer,
+            availableTimeMs: pattern.availableTimeMs ?? context.candles.at(-1).timeMs + context.intervalMs,
+            breakBuffer: pattern.breakBuffer ?? context.breakBuffer,
             projectionTimeMs: context.projectionTimeMs,
             source: 'autoscan',
             locked: true
@@ -584,9 +584,9 @@
         return getBreakBuffer(getVolatility(formation), (formation.at(-1) || candles[0]).close);
     }
 
-    function hasBrokenBoundary(candles, startIndex, line, upper, buffer) {
+    function hasBrokenBoundary(candles, startIndex, line, upper, buffer, endIndex = candles.length) {
         let lastOutsideTime = -Infinity;
-        for (let index = startIndex; index < candles.length; index++) {
+        for (let index = startIndex; index < endIndex; index++) {
             const candle = candles[index];
             const offset = candle.close - lineValueAtTime(line, candle.timeMs);
             if ((upper ? offset : -offset) > buffer) {
@@ -599,17 +599,20 @@
         return false;
     }
 
-    function detectTrendBoundary(context, options, pivots, side) {
+    function detectTrendBoundary(context, options, pivots, side, closingCandles) {
         const upper = side === 'upper';
+        const minimumSteps = closingCandles ? 1 : 2;
         const touchTolerance = context.tolerance * 0.6;
         let best = null;
         let bestScore = 0;
-        for (let start = 0; start < pivots.length - 2; start++) {
+        for (let start = 0; start < pivots.length - minimumSteps; start++) {
             const first = pivots[start];
-            for (let end = start + 2; end < pivots.length; end++) {
+            for (let end = start + minimumSteps; end < pivots.length; end++) {
                 const last = pivots[end];
                 const span = last.timeMs - first.timeMs;
                 const move = last.value - first.value;
+                if (closingCandles && ((upper ? move >= 0 : move <= 0)
+                    || span < (context.projectionTimeMs - context.baseTimeMs) * 0.45)) continue;
                 if (Math.abs(move) < context.tolerance * 1.35
                     || !recentlyTested(context.projectionTimeMs - last.timeMs, span, context.intervalMs)) continue;
                 const slope = move * context.intervalMs / span;
@@ -629,16 +632,24 @@
                         totalError += Math.abs(offset);
                     }
                 }
-                if (crossed || !contacts.length) continue;
+                if (crossed || (!closingCandles && !contacts.length)) continue;
 
                 const touches = contacts.length + 2;
-                const fitScore = 1 - totalError / (contacts.length * touchTolerance);
+                const fitScore = 1 - totalError / ((closingCandles ? touches : contacts.length) * touchTolerance);
                 const touchScore = Math.min(1, (touches - 1) / 5);
                 const durationScore = Math.min(1, span / (context.intervalMs * context.candles.length * 0.6));
                 const confidence = 0.22 + 0.35 * fitScore + 0.25 * touchScore + 0.18 * durationScore;
                 const score = span * confidence;
                 if (score <= bestScore || confidence * options.qualityMultiplier < options.minConfidence) continue;
-                if (hasBrokenBoundary(context.candles, first.index, line, upper, context.breakBuffer)) continue;
+                const knownCount = last.index + context.pivots.span + 1;
+                const buffer = closingCandles
+                    ? getBreakBuffer(getVolatility(closingCandles.slice(0, knownCount)), closingCandles[knownCount - 1].close)
+                    : context.breakBuffer;
+                // Keep a recently broken outline only if its last swing was already established.
+                const checkUntil = closingCandles
+                    ? Math.max(knownCount, closingCandles.length - options.eventLookbackCandles)
+                    : context.candles.length;
+                if (hasBrokenBoundary(context.candles, first.index, line, upper, buffer, checkUntil)) continue;
 
                 bestScore = score;
                 best = {
@@ -651,14 +662,37 @@
                     ],
                     lines: { [side]: line },
                     touches: { [side]: touches },
-                    wickTouches: [first, ...contacts, last].map(pivot => ({
-                        timeMs: pivot.timeMs, value: pivot.value, close: context.candles[pivot.index].close
-                    })),
                     formation: { startTimeMs: first.timeMs, endTimeMs: last.timeMs }
                 };
+                if (closingCandles) {
+                    best.id = `autoscan-close-${side}-${first.timeMs}-${last.timeMs}`;
+                    best.priceBasis = 'close';
+                    best.breakBuffer = buffer;
+                    best.availableTimeMs = closingCandles[knownCount - 1].timeMs + context.intervalMs;
+                } else {
+                    best.wickTouches = [first, ...contacts, last].map(pivot => ({
+                        timeMs: pivot.timeMs, value: pivot.value, close: context.candles[pivot.index].close
+                    }));
+                }
             }
         }
         return best && finalizePattern(best, context, options);
+    }
+
+    function detectClosingRange(candles, options) {
+        // The dashboard draws closes. Fit its outlines to visible turns, with each edge starting at its own swing.
+        const closes = candles.map(({ timeMs, close }) => ({ timeMs, open: close, high: close, low: close, close }));
+        const context = createContext(closes);
+        context.projectionTimeMs += context.intervalMs;
+        const upper = detectTrendBoundary(context, options, context.pivots.highs, 'upper', candles);
+        const lower = detectTrendBoundary(context, options, context.pivots.lows, 'lower', candles);
+        if (!upper || !lower || upper.touches.upper + lower.touches.lower < 5) return [];
+        const start = Math.max(upper.formation.startTimeMs, lower.formation.startTimeMs);
+        const end = Math.min(upper.formation.endTimeMs, lower.formation.endTimeMs);
+        if (end - start < (context.projectionTimeMs - context.baseTimeMs) / 3) return [];
+        const widthAt = timeMs => lineValueAtTime(upper.lines.upper, timeMs) - lineValueAtTime(lower.lines.lower, timeMs);
+        const width = widthAt(context.projectionTimeMs);
+        return width > 0 && width < widthAt(start) * 0.8 ? [upper, lower] : [];
     }
 
     function getPairedBoundaryFits(context) {
@@ -1760,14 +1794,24 @@
 
     function scanMarket(data, suppliedOptions = {}) {
         const options = { ...DEFAULT_OPTIONS, ...suppliedOptions };
-        const candles = normalizeCandles(data);
+        const history = normalizeCandles(data);
+        const start = history.at(-1)?.timeMs - options.windowMs;
+        const candles = Number.isFinite(start) ? history.filter(candle => candle.timeMs >= start) : history;
         if (candles.length < options.minCandles) {
             return scanMarketWindow(candles, options);
         }
 
+        let rangeBoundaries = [];
+        if (options.includeClosingRange !== false) {
+            rangeBoundaries = detectClosingRange(candles, options);
+            // A swing that just left the viewport can still define a visible breakout.
+            if (!rangeBoundaries.length && history.length > candles.length) {
+                rangeBoundaries = detectClosingRange(history.slice(-candles.length - options.eventLookbackCandles), options);
+            }
+        }
         const windowSegments = getScanWindowSegments(candles, options);
         if (windowSegments.length === 1) {
-            return scanMarketWindow(candles, options);
+            return { ...scanMarketWindow(candles, options), rangeBoundaries };
         }
 
         const windowResults = windowSegments.map(segment => {
@@ -1827,6 +1871,7 @@
             patterns,
             currentPatterns: windowResults.filter(window => window.isCurrent)
                 .flatMap(window => window.result.currentPatterns),
+            rangeBoundaries,
             events,
             diagnostics: {
                 ...fullWindowResult.result.diagnostics,
@@ -1874,6 +1919,7 @@
         } = suppliedOptions;
         const candidateResult = scanMarket(data, {
             ...scanOptions,
+            includeClosingRange: false,
             minConfidence: tentativeMinConfidence,
             maxPatterns: Math.max(DEFAULT_OPTIONS.maxPatterns + maxPatterns, Number(scanOptions.maxPatterns) || 0),
             eventConfidence: 1
@@ -2027,9 +2073,15 @@
                 source: 'zone', label: upper ? 'Resistance zone' : 'Support zone',
                 lines: { [upper ? 'upper' : 'lower']: line }, availableTimeMs: zone.lastTestTimeMs + (pivots.span + 1) * intervalMs };
         });
-        const extraEvents = detectSignificantEvents([...drawings, ...zonePatterns], candles);
-        const events = [...extraEvents, ...(scanResult?.events || [])]
-            .filter(event => event.eventTimeMs <= latest.timeMs && latest.timeMs - event.eventTimeMs <= intervalMs * 12)
+        const range = scanResult?.rangeBoundaries || [];
+        const displayPatterns = range.length ? range : [activePattern].filter(Boolean);
+        const extraEvents = detectSignificantEvents([...drawings, ...range, ...zonePatterns], candles);
+        const recentEvents = [...extraEvents, ...(scanResult?.events || [])]
+            .filter(event => event.eventTimeMs <= latest.timeMs && latest.timeMs - event.eventTimeMs <= intervalMs * 12);
+        const drawnOrRange = [...drawings, ...range];
+        const primaryEvents = range.length && !options.showMoreStructures
+            ? recentEvents.filter(event => drawnOrRange.some(pattern => pattern.id === event.patternId)) : [];
+        const events = (primaryEvents.length ? primaryEvents : recentEvents)
             .sort((left, right) => right.eventTimeMs - left.eventTimeMs || right.priority - left.priority)
             .filter((event, index, all) => !all.slice(0, index).some(previous => (
                 previous.kind === event.kind && previous.direction === event.direction
@@ -2038,9 +2090,10 @@
             ))).slice(0, 3);
         const monitored = [...(scanResult?.currentPatterns || []), ...(scanResult?.watchedPatterns || [])]
             .filter(pattern => !isTentativePattern(pattern) && pattern.scanIsCurrent !== false);
+        const livePatterns = primaryEvents.length ? drawnOrRange : [...drawings, ...displayPatterns, ...zonePatterns, ...monitored];
         const live = Number.isFinite(options.priceTimeMs) && Number(options.price) > 0
-            ? pendingBreak([...drawings, activePattern, ...zonePatterns, ...monitored], candles, price, options.priceTimeMs, intervalMs) : null;
-        return { price, trend, zones: nearestZones, activePattern, events, pendingBreak: live,
+            ? pendingBreak(livePatterns, candles, price, options.priceTimeMs, intervalMs) : null;
+        return { price, trend, zones: nearestZones, activePattern, displayPatterns, events, pendingBreak: live,
             intervalMs, asOfTimeMs: latest.timeMs + intervalMs };
     }
 
@@ -2075,6 +2128,7 @@
     }
 
     return Object.freeze({
+        eventLookbackCandles: DEFAULT_OPTIONS.eventLookbackCandles,
         aggregateCandles,
         aggregateClosedCandles,
         buildMarketContext,
