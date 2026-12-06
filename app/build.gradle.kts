@@ -11,8 +11,8 @@ android {
         applicationId = "com.bitcoinblockclock"
         minSdk = 26
         targetSdk = 34
-        versionCode = 19
-        versionName = "1.3.5"
+        versionCode = 20
+        versionName = "1.3.6"
         vectorDrawables {
             useSupportLibrary = true
         }

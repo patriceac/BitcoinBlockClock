@@ -17,7 +17,7 @@
         maxTotalPatterns: 4,
         minEpisodeDetections: 2,
         minConfidence: 0.64,
-        eventConfidence: 0.72,
+        eventConfidence: 0.64,
         eventLookbackCandles: 12,
         confirmationCandles: 2,
         qualityMultiplier: 1
@@ -213,9 +213,9 @@
         const highs = [];
         const lows = [];
 
-        for (let index = span; index < candles.length - span; index += 1) {
+        for (let index = 1; index < candles.length - span; index += 1) {
             const candle = candles[index];
-            const left = candles.slice(index - span, index);
+            const left = candles.slice(Math.max(0, index - span), index);
             const right = candles.slice(index + 1, index + span + 1);
             const neighboring = [...left, ...right];
             const neighboringHigh = Math.max(...neighboring.map(item => item.high));
@@ -354,6 +354,7 @@
             label: getPatternLabel(pattern),
             confidence,
             availableTimeMs: context.candles[context.candles.length - 1].timeMs + context.intervalMs,
+            breakBuffer: context.breakBuffer,
             projectionTimeMs: context.projectionTimeMs,
             source: 'autoscan',
             locked: true
@@ -382,10 +383,12 @@
             volatility,
             priceScale,
             tolerance,
+            breakBuffer: getBreakBuffer(volatility, candles[candles.length - 1].close),
             structureStartIndex,
             projectionTimeMs,
             projectionX: toX(projectionTimeMs),
             toX,
+            pivots,
             highs: pivots.highs
                 .filter(pivot => pivot.index >= structureStartIndex)
                 .map(pivot => ({ ...pivot, x: toX(pivot.timeMs) })),
@@ -543,6 +546,7 @@
             },
             formation: { startTimeMs, endTimeMs },
             availableTimeMs: Math.max(support.availableTimeMs, resistance.availableTimeMs),
+            breakBuffer: context.breakBuffer,
             projectionTimeMs: context.projectionTimeMs,
             components: ['support', 'resistance'],
             componentIds,
@@ -556,62 +560,105 @@
         ];
     }
 
-    function detectTrendPatterns(context, options) {
-        const patterns = [];
-        [
-            { pivots: context.lows, role: 'support', side: 'lower' },
-            { pivots: context.highs, role: 'resistance', side: 'upper' }
-        ].forEach(definition => {
-            if (definition.pivots.length < 3) {
-                return;
+    function testedSpan(pattern) {
+        return pattern.formation.endTimeMs - pattern.formation.startTimeMs;
+    }
+
+    function compareTestedStrength(left, right) {
+        return testedSpan(right) * right.confidence - testedSpan(left) * left.confidence
+            || right.formation.endTimeMs - left.formation.endTimeMs;
+    }
+
+    function recentlyTested(elapsed, span, intervalMs) {
+        return elapsed >= 0 && elapsed <= Math.max(intervalMs * 24, span / 2);
+    }
+
+    function getBreakBuffer(volatility, price) {
+        return Math.max(volatility * 0.38, price * 0.0011);
+    }
+
+    function patternBreakBuffer(pattern, candles) {
+        if (Number.isFinite(pattern.breakBuffer)) return pattern.breakBuffer;
+        const available = pattern.availableTimeMs ?? pattern.formation?.endTimeMs + getMedianIntervalMs(candles);
+        const formation = candles.filter(candle => candle.timeMs < available);
+        return getBreakBuffer(getVolatility(formation), (formation.at(-1) || candles[0]).close);
+    }
+
+    function hasBrokenBoundary(candles, startIndex, line, upper, buffer) {
+        let lastOutsideTime = -Infinity;
+        for (let index = startIndex; index < candles.length; index++) {
+            const candle = candles[index];
+            const offset = candle.close - lineValueAtTime(line, candle.timeMs);
+            if ((upper ? offset : -offset) > buffer) {
+                if (candle.timeMs - lastOutsideTime === line.intervalMs) return true;
+                lastOutsideTime = candle.timeMs;
+            } else {
+                lastOutsideTime = -Infinity;
             }
+        }
+        return false;
+    }
 
-            const pivots = definition.pivots.slice(-Math.min(7, definition.pivots.length));
-            const fit = fitLine(pivots);
-            if (!fit) {
-                return;
-            }
-
-            const first = pivots[0];
-            const last = pivots[pivots.length - 1];
-            const durationX = Math.max(1, last.x - first.x);
-            const totalChange = fit.slope * durationX;
-            if (Math.abs(totalChange) < context.tolerance * 1.35 || fit.rmse > context.tolerance * 1.45) {
-                return;
-            }
-
-            const line = withLineContext(fit, context);
-            const violationRate = getViolationRate(context, line, definition.side, first.timeMs);
-            const fitScore = 1 - clamp(fit.rmse / (context.tolerance * 1.45), 0, 1);
-            const touchScore = clamp((pivots.length - 1) / 5, 0, 1);
-            const durationScore = clamp((last.index - first.index) / (context.candles.length * 0.42), 0, 1);
-            const confidence = (fitScore * 0.35)
-                + (touchScore * 0.25)
-                + (durationScore * 0.18)
-                + ((1 - clamp(violationRate * 4, 0, 1)) * 0.22);
-            const direction = fit.slope >= 0 ? 'rising' : 'falling';
-
-            patterns.push(finalizePattern({
-                type: 'trend',
-                variant: `${direction}-${definition.role}`,
-                confidence,
-                anchors: [
-                    { timeMs: first.timeMs, value: lineValueAtTime(line, first.timeMs) },
-                    { timeMs: context.projectionTimeMs, value: lineValueAtTime(line, context.projectionTimeMs) }
-                ],
-                lines: { [definition.side]: line },
-                touches: { [definition.side]: pivots.length },
-                formation: {
-                    startTimeMs: first.timeMs,
-                    endTimeMs: last.timeMs
+    function detectTrendBoundary(context, options, pivots, side) {
+        const upper = side === 'upper';
+        const touchTolerance = context.tolerance * 0.6;
+        let best = null;
+        let bestScore = 0;
+        for (let start = 0; start < pivots.length - 2; start++) {
+            const first = pivots[start];
+            for (let end = start + 2; end < pivots.length; end++) {
+                const last = pivots[end];
+                const span = last.timeMs - first.timeMs;
+                const move = last.value - first.value;
+                if (Math.abs(move) < context.tolerance * 1.35
+                    || !recentlyTested(context.projectionTimeMs - last.timeMs, span, context.intervalMs)) continue;
+                const slope = move * context.intervalMs / span;
+                const line = withLineContext({ slope, intercept: first.value - slope * context.toX(first.timeMs) }, context);
+                const contacts = [];
+                let totalError = 0;
+                let crossed = false;
+                for (let index = start + 1; index < end; index++) {
+                    const pivot = pivots[index];
+                    const offset = pivot.value - lineValueAtTime(line, pivot.timeMs);
+                    if ((upper ? offset : -offset) > context.tolerance) {
+                        crossed = true;
+                        break;
+                    }
+                    if (Math.abs(offset) <= touchTolerance) {
+                        contacts.push(pivot);
+                        totalError += Math.abs(offset);
+                    }
                 }
-            }, context, options));
-        });
+                if (crossed || !contacts.length) continue;
 
-        return patterns
-            .filter(pattern => pattern.confidence >= options.minConfidence)
-            .sort((left, right) => right.confidence - left.confidence)
-            .slice(0, 1);
+                const touches = contacts.length + 2;
+                const fitScore = 1 - totalError / (contacts.length * touchTolerance);
+                const touchScore = Math.min(1, (touches - 1) / 5);
+                const durationScore = Math.min(1, span / (context.intervalMs * context.candles.length * 0.6));
+                const confidence = 0.22 + 0.35 * fitScore + 0.25 * touchScore + 0.18 * durationScore;
+                const score = span * confidence;
+                if (score <= bestScore || confidence * options.qualityMultiplier < options.minConfidence) continue;
+                if (hasBrokenBoundary(context.candles, first.index, line, upper, context.breakBuffer)) continue;
+
+                bestScore = score;
+                best = {
+                    type: 'trend',
+                    variant: `${slope > 0 ? 'rising' : 'falling'}-${upper ? 'resistance' : 'support'}`,
+                    confidence,
+                    anchors: [
+                        { timeMs: first.timeMs, value: first.value },
+                        { timeMs: context.projectionTimeMs, value: lineValueAtTime(line, context.projectionTimeMs) }
+                    ],
+                    lines: { [side]: line },
+                    touches: { [side]: touches },
+                    wickTouches: [first, ...contacts, last].map(pivot => ({
+                        timeMs: pivot.timeMs, value: pivot.value, close: context.candles[pivot.index].close
+                    })),
+                    formation: { startTimeMs: first.timeMs, endTimeMs: last.timeMs }
+                };
+            }
+        }
+        return best && finalizePattern(best, context, options);
     }
 
     function getPairedBoundaryFits(context) {
@@ -619,16 +666,21 @@
             return null;
         }
 
-        const highs = context.highs.slice(-Math.min(8, context.highs.length));
-        const lows = context.lows.slice(-Math.min(8, context.lows.length));
-        const upperFit = fitLine(highs);
-        const lowerFit = fitLine(lows);
+        const highPivots = context.highs.slice(-8);
+        const lowPivots = context.lows.slice(-8);
+        const upperFit = fitLine(highPivots);
+        const lowerFit = fitLine(lowPivots);
         if (!upperFit || !lowerFit) {
             return null;
         }
 
         const upper = withLineContext(upperFit, context);
         const lower = withLineContext(lowerFit, context);
+        const highs = highPivots.filter(pivot =>
+            Math.abs(pivot.value - lineValueAtX(upper, pivot.x)) <= context.tolerance);
+        const lows = lowPivots.filter(pivot =>
+            Math.abs(pivot.value - lineValueAtX(lower, pivot.x)) <= context.tolerance);
+        if (highs.length < 3 || lows.length < 3) return null;
         const startTimeMs = Math.max(
             Math.min(...highs.map(pivot => pivot.timeMs)),
             Math.min(...lows.map(pivot => pivot.timeMs))
@@ -714,7 +766,8 @@
             anchors: [
                 { timeMs: paired.startTimeMs, value: lineValueAtTime(paired.lower, paired.startTimeMs) },
                 { timeMs: projectionEnd, value: lineValueAtTime(paired.lower, projectionEnd) },
-                { timeMs: paired.startTimeMs, value: lineValueAtTime(paired.upper, paired.startTimeMs) }
+                { timeMs: paired.startTimeMs, value: lineValueAtTime(paired.upper, paired.startTimeMs) },
+                { timeMs: projectionEnd, value: lineValueAtTime(paired.upper, projectionEnd) }
             ],
             lines: { upper: paired.upper, lower: paired.lower },
             touches: { upper: paired.highs.length, lower: paired.lows.length },
@@ -1408,9 +1461,13 @@
             detectHorizontalPatterns(context, options),
             context
         );
+        const trends = [
+            detectTrendBoundary(context, options, context.pivots.highs, 'upper'),
+            detectTrendBoundary(context, options, context.pivots.lows, 'lower')
+        ].filter(Boolean).sort(compareTestedStrength);
         return selectPatterns([
             ...horizontalPatterns,
-            ...detectTrendPatterns(context, options),
+            trends[0],
             channel,
             converging
         ], options);
@@ -1445,11 +1502,14 @@
 
     function findConfirmedCrossings(pattern, candles, direction, buffer, options) {
         const confirmations = Math.max(2, options.confirmationCandles);
+        const intervalMs = (direction === 'up' ? pattern.lines.upper : pattern.lines.lower).intervalMs;
         const startIndex = Math.max(confirmations, candles.length - options.eventLookbackCandles);
         const crossings = [];
 
         for (let index = startIndex; index < candles.length; index += 1) {
-            if (candles[index - confirmations + 1].timeMs < (pattern.availableTimeMs || 0)) continue;
+            const firstTimeMs = candles[index - confirmations + 1].timeMs;
+            if (firstTimeMs < (pattern.availableTimeMs || 0)
+                || candles[index].timeMs - firstTimeMs !== (confirmations - 1) * intervalMs) continue;
             let confirmed = true;
             for (let offset = 0; offset < confirmations; offset += 1) {
                 if (!isOutsidePattern(pattern, candles[index - offset], direction, buffer)) {
@@ -1462,7 +1522,8 @@
             }
 
             const beforeIndex = index - confirmations;
-            if (beforeIndex >= 0 && isOutsidePattern(pattern, candles[beforeIndex], direction, buffer)) {
+            if (beforeIndex >= 0 && firstTimeMs - candles[beforeIndex].timeMs === intervalMs
+                && isOutsidePattern(pattern, candles[beforeIndex], direction, buffer)) {
                 continue;
             }
             crossings.push({ confirmIndex: index, firstOutsideIndex: index - confirmations + 1 });
@@ -1481,30 +1542,25 @@
         const events = [];
 
         (patterns || [])
-            .filter(pattern => {
-                const minimumConfidence = pattern?.type === 'horizontal'
-                    ? Math.max(options.eventConfidence, 0.8)
-                    : (pattern?.type === 'trend'
-                        ? Math.max(options.eventConfidence, 0.76)
-                        : options.eventConfidence);
-                return pattern?.confidence >= minimumConfidence;
-            })
+            .filter(pattern => pattern && (pattern.source === 'drawing' || pattern.source === 'zone'
+                || pattern.confidence >= options.eventConfidence))
             .forEach(pattern => {
-                const availableTimeMs = pattern.availableTimeMs || pattern.formation.endTimeMs + getMedianIntervalMs(candles);
-                const formation = candles.filter(candle => candle.timeMs < availableTimeMs);
-                const referencePrice = formation[formation.length - 1]?.close || candles[0].close;
-                const buffer = Math.max(getVolatility(formation) * 0.38, referencePrice * 0.0011);
+                const buffer = patternBreakBuffer(pattern, candles);
+                const validUntil = pattern.validUntilMs ?? pattern.formation?.apexTimeMs ?? Infinity;
                 getPatternDirections(pattern).forEach(direction => {
-                    const crossings = findConfirmedCrossings(pattern, candles, direction, buffer, options);
+                    const crossings = findConfirmedCrossings(pattern, candles, direction, buffer, options)
+                        .filter(crossing => candles[crossing.confirmIndex].timeMs <= validUntil);
                     const crossing = crossings[crossings.length - 1];
                     if (!crossing) {
                         return;
                     }
 
                     const boundaryLine = direction === 'up' ? pattern.lines.upper : pattern.lines.lower;
-                    const candlesAfterConfirmation = candles.slice(crossing.confirmIndex + 1);
+                    const candlesAfterConfirmation = candles.slice(crossing.confirmIndex + 1).filter(candle => candle.timeMs <= validUntil);
                     const failedIndex = candles.findIndex((candle, index) => (
                         index >= crossing.confirmIndex + 2
+                        && candle.timeMs <= validUntil
+                        && candle.timeMs - candles[index - 1].timeMs === boundaryLine.intervalMs
                         && isBackInsidePattern(pattern, candle, direction, buffer)
                         && isBackInsidePattern(pattern, candles[index - 1], direction, buffer)
                     ));
@@ -1534,7 +1590,8 @@
                     const eventTimeMs = candles[eventIndex].timeMs;
                     const eventClose = candles[eventIndex].close;
                     const eventBoundary = lineValueAtTime(boundaryLine, eventTimeMs);
-                    const fingerprint = [pattern.type, pattern.variant, direction, kind, eventTimeMs].join('|');
+                    const fingerprint = [pattern.source === 'autoscan' ? pattern.type : pattern.id,
+                        pattern.variant, direction, kind, eventTimeMs].join('|');
 
                     events.push({
                         id: `event-${hashString(fingerprint)}`,
@@ -1544,7 +1601,7 @@
                         patternId: pattern.id,
                         patternType: pattern.type,
                         patternVariant: pattern.variant,
-                        patternLabel: getPatternLabel(pattern),
+                        patternLabel: pattern.label || getPatternLabel(pattern),
                         confidence: pattern.confidence,
                         eventTimeMs,
                         close: eventClose,
@@ -1615,7 +1672,7 @@
         const scanOptions = { ...options, projectionTimeMs };
         const patterns = scanPatterns(overlayFormation, scanOptions);
         const eventPatterns = scanPatterns(eventFormation, scanOptions);
-        const events = detectSignificantEvents(eventPatterns, candles, options);
+        const events = detectSignificantEvents([...eventPatterns, ...patterns], candles, options);
 
         return {
             candles,
@@ -1843,6 +1900,72 @@
             }));
     }
 
+    function drawnBreakPattern(drawing, candles, intervalMs) {
+        const [a, b, c, d] = drawing.anchors || [];
+        if (!a) return null;
+        const edge = (start, end) => start && end && end.timeMs !== start.timeMs ? {
+            baseTimeMs: start.timeMs, intervalMs, intercept: start.value,
+            slope: (end.value - start.value) * intervalMs / (end.timeMs - start.timeMs)
+        } : null;
+        const flat = drawing.type === 'horizontal';
+        const first = flat ? { baseTimeMs: a.timeMs, intervalMs, intercept: a.value, slope: 0 } : edge(a, b);
+        if (!first || !['trend', 'horizontal', 'channel', 'triangle', 'wedge'].includes(drawing.type)) return null;
+        let second = null;
+        if (drawing.type === 'channel' && c) second = { ...first, baseTimeMs: c.timeMs, intercept: c.value };
+        if (drawing.type === 'triangle') second = edge(c, b);
+        if (drawing.type === 'wedge') second = edge(c, d);
+        if (!second && !flat && drawing.type !== 'trend') return null;
+        const times = drawing.anchors.map(anchor => anchor.timeMs);
+        if (drawing.type === 'channel' && c) times.push(c.timeMs + b.timeMs - a.timeMs);
+        const start = flat ? candles[0].timeMs : Math.min(...times);
+        const end = flat ? Infinity : Math.max(...times);
+        const validUntilMs = end + intervalMs;
+        const latest = candles.at(-1).timeMs;
+        if (start > latest || validUntilMs < latest - DEFAULT_OPTIONS.eventLookbackCandles * intervalMs) return null;
+        let lines;
+        let label;
+        if (second) {
+            const middle = (start + end) / 2;
+            lines = lineValueAtTime(first, middle) >= lineValueAtTime(second, middle)
+                ? { upper: first, lower: second } : { upper: second, lower: first };
+            label = `Drawn ${drawing.type}`;
+        } else {
+            // A sloping line can act as support or resistance. Use the side price approached from.
+            const approach = candles.filter(candle => candle.timeMs >= start && candle.timeMs <= end
+                && candle.timeMs < latest - intervalMs);
+            if (!approach.length) return null;
+            const below = median(approach.map(candle => candle.close - lineValueAtTime(first, candle.timeMs))) <= 0;
+            lines = below ? { upper: first } : { lower: first };
+            label = below ? 'Drawn resistance' : 'Drawn support';
+        }
+        return { id: drawing.id, type: drawing.type, variant: label, label, lines, source: 'drawing',
+            availableTimeMs: start, validUntilMs };
+    }
+
+    function pendingBreak(patterns, candles, price, quoteTimeMs, intervalMs) {
+        const latest = candles.at(-1);
+        const bucket = Math.floor(quoteTimeMs / intervalMs) * intervalMs;
+        if (bucket !== latest.timeMs + intervalMs) return null;
+        const previous = candles.at(-2);
+        for (const pattern of patterns) {
+            if (!pattern || pattern.availableTimeMs > quoteTimeMs
+                || bucket > (pattern.validUntilMs ?? pattern.formation?.apexTimeMs ?? Infinity)) continue;
+            const buffer = patternBreakBuffer(pattern, candles);
+            for (const direction of getPatternDirections(pattern)) {
+                if (!isOutsidePattern(pattern, { timeMs: bucket, close: price }, direction, buffer)) continue;
+                const outside = isOutsidePattern(pattern, latest, direction, buffer);
+                if (outside && (previous.timeMs + intervalMs !== latest.timeMs
+                    || isOutsidePattern(pattern, previous, direction, buffer))) continue;
+                const line = direction === 'up' ? pattern.lines.upper : pattern.lines.lower;
+                return { kind: direction === 'up' ? 'possible-breakout' : 'possible-breakdown',
+                    direction, patternLabel: pattern.label, patternId: pattern.id, eventTimeMs: bucket,
+                    close: price, boundary: lineValueAtTime(line, bucket),
+                    closedOutside: Number(outside && latest.timeMs >= pattern.availableTimeMs), pending: true };
+            }
+        }
+        return null;
+    }
+
     function buildMarketContext(data, scanResult, options = {}) {
         const candles = normalizeCandles(data);
         const latest = candles[candles.length - 1];
@@ -1850,7 +1973,7 @@
         const price = Number.isFinite(Number(options.price)) && Number(options.price) > 0 ? Number(options.price) : latest.close;
         const intervalMs = getMedianIntervalMs(candles);
         const volatility = getVolatility(candles);
-        const tolerance = Math.max(volatility * 0.45, price * 0.0016);
+        const tolerance = Math.max(volatility * 0.45, latest.close * PRICE_TOLERANCE_RATIO);
         const pivots = detectPivots(candles.slice(-160));
         const zones = [{ side: 'support', pivots: pivots.lows }, { side: 'resistance', pivots: pivots.highs }]
             .flatMap(definition => clusterPivots(definition.pivots, tolerance).map(cluster => {
@@ -1869,23 +1992,22 @@
                 };
             }))
             .filter(zone => zone.touches >= 2 && latest.timeMs - zone.lastTestTimeMs <= intervalMs * 60)
-            .filter(zone => zone.side === 'support' ? zone.level <= price : zone.level >= price)
             .sort((left, right) => Math.abs(left.distancePercent) - Math.abs(right.distancePercent));
-        const nearestZones = ['support', 'resistance'].map(side => zones.find(zone => zone.side === side)).filter(Boolean);
+        const nearestZones = ['support', 'resistance'].map(side => zones.find(zone => zone.side === side
+            && (side === 'support' ? zone.level <= price : zone.level >= price))).filter(Boolean);
         const candidates = (scanResult?.currentPatterns || scanResult?.patterns || [])
             .filter(pattern => ['trend', 'channel'].includes(pattern.type)
                 && !isTentativePattern(pattern) && pattern.scanIsCurrent !== false
-                && latest.timeMs - pattern.formation.endTimeMs <= intervalMs * 24)
+                && recentlyTested(latest.timeMs - pattern.formation.endTimeMs, testedSpan(pattern), intervalMs))
             .filter(pattern => {
                 const boundaries = Object.values(pattern.lines).map(line => lineValueAtTime(line, latest.timeMs));
                 const nearPrice = Math.min(...boundaries) - volatility * 3 <= price
                     && Math.max(...boundaries) + volatility * 3 >= price;
-                return nearPrice && !getPatternDirections(pattern).some(direction => (
-                    candles.slice(-2).every(candle => isOutsidePattern(pattern, candle, direction, tolerance))
-                ));
+                const lastTestIndex = candles.findIndex(candle => candle.timeMs >= pattern.formation.endTimeMs);
+                return nearPrice && !Object.entries(pattern.lines).some(([side, line]) =>
+                    hasBrokenBoundary(candles, lastTestIndex, line, side === 'upper', patternBreakBuffer(pattern, candles)));
             })
-            .sort((left, right) => right.formation.endTimeMs - left.formation.endTimeMs
-                || right.confidence - left.confidence);
+            .sort(compareTestedStrength);
         const activePattern = candidates[0] || null;
         const highs = pivots.highs.slice(-2);
         const lows = pivots.lows.slice(-2);
@@ -1897,14 +2019,28 @@
                 && Math.abs(lows[1].value - lows[0].value) <= tolerance) trend = 'ranging';
         }
         if (activePattern?.variant === 'horizontal-channel') trend = 'ranging';
-        const events = [...(scanResult?.events || [])]
+        const drawings = (options.drawings || []).map(drawing => drawnBreakPattern(drawing, candles, intervalMs)).filter(Boolean);
+        const zonePatterns = zones.map(zone => {
+            const upper = zone.side === 'resistance';
+            const line = { baseTimeMs: zone.startTimeMs, intervalMs, slope: 0, intercept: upper ? zone.high : zone.low };
+            return { id: `${zone.side}-${zone.startTimeMs}`, type: 'horizontal', variant: zone.side,
+                source: 'zone', label: upper ? 'Resistance zone' : 'Support zone',
+                lines: { [upper ? 'upper' : 'lower']: line }, availableTimeMs: zone.lastTestTimeMs + (pivots.span + 1) * intervalMs };
+        });
+        const extraEvents = detectSignificantEvents([...drawings, ...zonePatterns], candles);
+        const events = [...extraEvents, ...(scanResult?.events || [])]
             .filter(event => event.eventTimeMs <= latest.timeMs && latest.timeMs - event.eventTimeMs <= intervalMs * 12)
             .sort((left, right) => right.eventTimeMs - left.eventTimeMs || right.priority - left.priority)
             .filter((event, index, all) => !all.slice(0, index).some(previous => (
                 previous.kind === event.kind && previous.direction === event.direction
                 && Math.abs(previous.eventTimeMs - event.eventTimeMs) <= intervalMs * 2
+                && Math.abs(previous.boundary - event.boundary) <= tolerance
             ))).slice(0, 3);
-        return { price, trend, zones: nearestZones, activePattern, events,
+        const monitored = [...(scanResult?.currentPatterns || []), ...(scanResult?.watchedPatterns || [])]
+            .filter(pattern => !isTentativePattern(pattern) && pattern.scanIsCurrent !== false);
+        const live = Number.isFinite(options.priceTimeMs) && Number(options.price) > 0
+            ? pendingBreak([...drawings, activePattern, ...zonePatterns, ...monitored], candles, price, options.priceTimeMs, intervalMs) : null;
+        return { price, trend, zones: nearestZones, activePattern, events, pendingBreak: live,
             intervalMs, asOfTimeMs: latest.timeMs + intervalMs };
     }
 

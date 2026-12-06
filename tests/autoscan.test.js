@@ -141,7 +141,33 @@ test('market context chooses the nearest tested zones and excludes historical or
     const broken = [...candles, ...[0, 1].map(index => ({ timeMs: candles.at(-1).timeMs + (index + 1) * INTERVAL_MS,
         open: 120, high: 121, low: 119, close: 120 }))];
     assert.equal(autoscan.buildMarketContext(broken, result).activePattern, null);
+    const backInside = { ...candles.at(-1), timeMs: broken.at(-1).timeMs + INTERVAL_MS };
+    assert.equal(autoscan.buildMarketContext([...broken, backInside], result).activePattern, null);
     assert.equal(autoscan.buildMarketContext(candles.slice(0, 12), result), null);
+});
+
+test('Day selects the widely tested resistance over a newer, steeper run of highs', () => {
+    const ceiling = index => 45000 - 4 * index;
+    // Distances below the outer resistance at each swing. Only three peaks touch it.
+    const swings = [[0, 380], [1, 0], [17, 2900], [28, 950], [36, 1800], [46, 0],
+        [59, 1300], [72, 420], [83, 1060], [95, 550], [104, 0], [108, 330],
+        [112, 90], [116, 390], [120, 180], [125, 480], [129, 280], [134, 450], [143, 35]];
+    const candles = Array.from({ length: 144 }, (_, index) => {
+        const next = swings.findIndex(([bar], position) => position > 0 && bar >= index);
+        const [start, startGap] = swings[next - 1];
+        const [end, endGap] = swings[next];
+        const high = ceiling(index) - startGap - (endGap - startGap) * (index - start) / (end - start);
+        return { timeMs: START_TIME_MS + index * INTERVAL_MS, open: high - 30, high, low: high - 65, close: high - 25 };
+    });
+    const result = autoscan.scanMarket(candles, { lookbackWindows: [30, 45, 60, 90, 120] });
+    const line = autoscan.buildMarketContext(candles, result).activePattern;
+    assert.equal(line?.variant, 'falling-resistance');
+    assert.deepEqual(line.formation, { startTimeMs: candles[1].timeMs, endTimeMs: candles[104].timeMs });
+    assert.equal(line.touches.upper, 3);
+    assert.deepEqual(line.wickTouches, [1, 46, 104].map(index => ({
+        timeMs: candles[index].timeMs, value: candles[index].high, close: candles[index].close
+    })));
+    assert.equal(autoscan.lineValueAtTime(line.lines.upper, candles.at(-1).timeMs), ceiling(143));
 });
 
 test('break markers use the confirmation candle and cannot precede pattern availability', () => {
@@ -154,6 +180,51 @@ test('break markers use the confirmation candle and cannot precede pattern avail
     assert.equal(event.close, 104);
     assert.equal(event.boundary, autoscan.lineValueAtTime(pattern.lines.upper, event.eventTimeMs));
     assert.deepEqual(autoscan.detectSignificantEvents([{ ...pattern, availableTimeMs: candles.at(-1).timeMs }], candles), []);
+    const withGap = candles.filter(candle => candle !== candles.at(-2));
+    assert.deepEqual(autoscan.detectSignificantEvents([pattern], withGap), []);
+});
+
+test('a live cross of a drawn boundary can retreat or confirm on the second consecutive close', () => {
+    for (const sign of [1, -1]) {
+        const time = index => START_TIME_MS + index * INTERVAL_MS;
+        const candle = (index, close) => ({ timeMs: time(index), close, open: close, high: close + 0.1, low: close - 0.1 });
+        const candles = Array.from({ length: 40 }, (_, index) => candle(index, 100));
+        const drawings = [{ id: 'my-line', type: 'trend', anchors: [
+            { timeMs: time(0), value: 100 + 5 * sign }, { timeMs: time(44), value: 100 + 2 * sign }
+        ] }];
+        const context = (price, priceTimeMs = candles.at(-1).timeMs + INTERVAL_MS) =>
+            autoscan.buildMarketContext(candles, {}, { drawings, price, priceTimeMs });
+        const outside = 100 + 7 * sign;
+        const kind = sign === 1 ? 'breakout' : 'breakdown';
+        assert.equal(context(outside).pendingBreak?.kind, `possible-${kind}`);
+        assert.equal(context(outside).pendingBreak.closedOutside, 0);
+        assert.equal(context(100).pendingBreak, null);
+        assert.equal(context(outside, time(38)).pendingBreak, null);
+        candles.push(candle(40, outside));
+        assert.equal(context(outside).pendingBreak?.closedOutside, 1);
+        assert.equal(context(outside).events.length, 0);
+        candles.push(candle(41, outside));
+        assert.equal(context(outside).pendingBreak, null);
+        assert.equal(context(outside).events[0]?.kind, kind);
+        assert.equal(context(outside).events[0].eventTimeMs, time(41));
+        assert.equal(context(outside).events[0].patternId, 'my-line');
+    }
+});
+
+test('a tested resistance zone still reports the breakout after price clears the zone', () => {
+    const candles = Array.from({ length: 42 }, (_, index) => {
+        const close = index >= 40 ? 107 : 100;
+        const high = index === 8 || index === 22 ? 104 : close + 0.1;
+        return { timeMs: START_TIME_MS + index * INTERVAL_MS, open: close, close, high, low: close - 0.1 };
+    });
+    const options = { price: 107, priceTimeMs: candles[40].timeMs };
+    const live = autoscan.buildMarketContext(candles.slice(0, 40), {}, options);
+    assert.equal(live.pendingBreak?.patternLabel, 'Resistance zone');
+    assert.equal(live.pendingBreak.kind, 'possible-breakout');
+    const confirmed = autoscan.buildMarketContext(candles, {}, options);
+    assert.ok(confirmed.zones.every(zone => zone.side !== 'resistance'));
+    assert.equal(confirmed.events[0]?.kind, 'breakout');
+    assert.equal(confirmed.events[0].eventTimeMs, candles[41].timeMs);
 });
 
 test('finds descending channels, symmetrical triangles, and rising wedges from wick extremes', () => {
@@ -183,6 +254,10 @@ test('finds descending channels, symmetrical triangles, and rising wedges from w
         assert.ok(patterns.length <= 3);
         assert.ok(patterns.every(pattern => pattern.source === 'autoscan' && pattern.locked));
     });
+
+    const tapered = makeStructure(64, index => 110 - index * 0.14, index => 98 - index * 0.17);
+    const channel = autoscan.scanPatterns(tapered).find(pattern => pattern.variant === 'descending-channel');
+    assert.equal(channel.anchors[3].value, autoscan.lineValueAtTime(channel.lines.upper, channel.projectionTimeMs));
 });
 
 test('groups confirmed support and resistance into one horizontal channel', () => {
